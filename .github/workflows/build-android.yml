@@ -1,0 +1,38 @@
+name: 2 - Build Android (APK)
+on:
+  workflow_dispatch:
+jobs:
+  apk:
+    name: APK de teste
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Liberar espaco
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+      - uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: Library-Android-
+      - name: Build APK Unity 6
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.23f1
+          targetPlatform: Android
+          buildName: ValeDoJiquirica
+          buildsPath: build
+          versioning: None
+          androidExportType: androidPackage
+          androidVersionCode: "3"
+          androidTargetSdkVersion: AndroidApiLevel36
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vale-do-jiquirica-apk
+          path: build/Android
+          retention-days: 14
