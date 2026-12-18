@@ -1,0 +1,33 @@
+name: 3 - Build WebGL (navegador)
+on:
+  workflow_dispatch:
+jobs:
+  webgl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Liberar espaco
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+      - uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-WebGL-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: Library-WebGL-
+      - name: Build WebGL Unity 6
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.23f1
+          targetPlatform: WebGL
+          buildName: ValeDoJiquirica
+          buildsPath: build
+          versioning: None
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vale-do-jiquirica-webgl
+          path: build/WebGL
+          retention-days: 14
