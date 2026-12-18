@@ -1,0 +1,53 @@
+# Build WebGL: o Unity 6 de verdade rodando no navegador.
+# O artifact e uma pasta com index.html; para jogar, hospede a pasta
+# (ex.: GitHub Pages ou itch.io) - abrir o arquivo direto do celular
+# nao funciona por causa das regras do navegador.
+# Secrets obrigatorios: UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD.
+name: 3 - Build WebGL (navegador)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  webgl:
+    name: WebGL
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o projeto
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Liberar espaco em disco do runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Cache da Library do Unity
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-WebGL-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-WebGL-
+
+      - name: Build WebGL com Unity 6
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.23f1
+          targetPlatform: WebGL
+          buildName: ValeDoJiquirica
+          buildsPath: build
+          versioning: None
+
+      - name: Guardar o WebGL para baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: vale-do-jiquirica-webgl
+          path: build/WebGL
+          retention-days: 14

@@ -1,0 +1,71 @@
+# Importador para quem so tem celular: suba o .zip do projeto na raiz
+# do repositorio, crie ESTE arquivo pela web do GitHub (copiar e colar)
+# e rode em Actions > "0 - Importar zip do projeto" > Run workflow.
+# Ele descompacta o zip, coloca o projeto na raiz do repo e apaga o zip.
+#
+# Limitacao do GitHub: o token automatico do Actions NAO pode criar
+# arquivos em .github/workflows. Por isso os outros workflows sao
+# copiados para nuvem/workflows/ e voce cria cada um pela web
+# (copiar o conteudo e colar em .github/workflows/<nome>.yml).
+# Guia completo: BUILD-NA-NUVEM.md
+name: 0 - Importar zip do projeto
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  importar:
+    name: Descompactar o projeto na raiz do repo
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o repositorio
+        uses: actions/checkout@v4
+
+      - name: Descompactar e organizar
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP" ]; then
+            echo "Nenhum .zip na raiz do repositorio. Suba o zip do projeto e rode de novo."
+            exit 1
+          fi
+          echo "Importando: $ZIP"
+          mkdir -p /tmp/importacao
+          unzip -q -o "$ZIP" -d /tmp/importacao
+          # Se o zip tem uma pasta unica com Assets dentro, usa ela como raiz
+          RAIZ=/tmp/importacao
+          if [ ! -d "$RAIZ/Assets" ]; then
+            for d in /tmp/importacao/*/; do
+              if [ -d "${d}Assets" ]; then RAIZ="${d%/}"; break; fi
+            done
+          fi
+          if [ ! -d "$RAIZ/Assets" ]; then
+            echo "Nao achei a pasta Assets dentro do zip. Confira o arquivo."
+            exit 1
+          fi
+          # Workflows vao para nuvem/workflows (criacao manual pela web)
+          if [ -d "$RAIZ/.github/workflows" ]; then
+            mkdir -p nuvem/workflows
+            cp -f "$RAIZ"/.github/workflows/*.yml nuvem/workflows/ || true
+            rm -rf "$RAIZ/.github"
+          fi
+          # Copia o projeto para a raiz do repo (sem apagar o que ja existe
+          # fora do projeto, ex.: este workflow em .github/workflows)
+          cp -a "$RAIZ"/. .
+          rm -f "$ZIP"
+          ls -la
+
+      - name: Salvar no repositorio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nada novo para salvar."
+          else
+            git commit -m "Importa projeto Unity do Vale do Jiquirica (zip)"
+            git push
+          fi

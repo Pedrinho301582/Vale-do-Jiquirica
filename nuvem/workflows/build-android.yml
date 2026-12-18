@@ -1,0 +1,136 @@
+# Build Android na nuvem (GitHub Actions + GameCI).
+# - APK de teste: instala direto no Moto G60, nao precisa de keystore.
+# - AAB (opcional): formato da Play Store; para enviar a loja precisa
+#   dos secrets de keystore (ver BUILD-NA-NUVEM.md). Sem eles, o AAB
+#   sai assinado com chave de debug e serve so como prova de build.
+# Secrets obrigatorios: UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD.
+name: 2 - Build Android (APK e AAB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gerar_aab:
+        description: "Gerar tambem o AAB da Play Store?"
+        type: boolean
+        default: false
+      codigo_versao:
+        description: "Codigo da versao (versionCode). Aumente a cada envio a Play Store."
+        type: string
+        default: "3"
+
+jobs:
+  apk:
+    name: APK de teste (instalar no celular)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o projeto
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Liberar espaco em disco do runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Cache da Library do Unity
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-Android-
+
+      - name: Cache incremental de build (bee)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/unity3d/bee
+          key: Bee-Android-${{ github.sha }}
+          restore-keys: |
+            Bee-Android-
+
+      - name: Build APK com Unity 6
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.23f1
+          targetPlatform: Android
+          buildName: ValeDoJiquirica
+          buildsPath: build
+          versioning: None
+          androidExportType: androidPackage
+          androidVersionCode: ${{ inputs.codigo_versao }}
+          androidTargetSdkVersion: AndroidApiLevel36
+
+      - name: Guardar o APK para baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: vale-do-jiquirica-apk
+          path: build/Android
+          retention-days: 14
+
+  aab:
+    name: AAB da Play Store (opcional)
+    if: ${{ inputs.gerar_aab }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o projeto
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Liberar espaco em disco do runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Cache da Library do Unity
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-Android-
+
+      - name: Cache incremental de build (bee)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/unity3d/bee
+          key: Bee-Android-${{ github.sha }}
+          restore-keys: |
+            Bee-Android-
+
+      - name: Build AAB com Unity 6
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.23f1
+          targetPlatform: Android
+          buildName: ValeDoJiquirica
+          buildsPath: build
+          versioning: None
+          androidExportType: androidAppBundle
+          androidVersionCode: ${{ inputs.codigo_versao }}
+          androidTargetSdkVersion: AndroidApiLevel36
+          # Keystore de assinatura (opcional). So entra se o secret
+          # ANDROID_KEYSTORE_BASE64 existir; sem ele, assina com debug.
+          androidKeystoreName: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && 'user.keystore' || '' }}
+          androidKeystoreBase64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          androidKeystorePass: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          androidKeyaliasName: ${{ secrets.ANDROID_KEYALIAS_NAME }}
+          androidKeyaliasPass: ${{ secrets.ANDROID_KEYALIAS_PASS }}
+
+      - name: Guardar o AAB para baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: vale-do-jiquirica-aab
+          path: build/Android
+          retention-days: 14

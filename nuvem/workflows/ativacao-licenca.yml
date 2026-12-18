@@ -1,0 +1,27 @@
+# Passo 1 (uma unica vez): gera o arquivo de ativacao .alf da licenca
+# Unity Personal (gratuita). Baixe o artifact, envie o .alf em
+# https://license.unity3d.com/manual , baixe o .ulf e cadastre os
+# secrets UNITY_LICENSE / UNITY_EMAIL / UNITY_PASSWORD no GitHub.
+# Guia completo: BUILD-NA-NUVEM.md
+name: 1 - Ativacao da licenca Unity
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ativacao:
+    name: Pedir arquivo de ativacao (.alf)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pedir arquivo de ativacao manual
+        id: getManualLicenseFile
+        uses: game-ci/unity-request-activation-file@v2
+        with:
+          unityVersion: 6000.0.23f1
+
+      - name: Guardar o .alf como artifact para baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: arquivo-de-ativacao-alf
+          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          retention-days: 7
