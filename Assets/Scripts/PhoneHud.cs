@@ -196,12 +196,12 @@ namespace GemeoDigital
                 bool first = _announcedCity < 0;
                 _announcedCity = boot.CurrentCityIndex;
                 CityInfo city = CityCatalog.Cities[boot.CurrentCityIndex];
-                AddMessage("Vale Simulator",
-                    (first ? "Bem-vindo ao Vale Simulator! Você está em "
+                AddMessage("Vale Simulador",
+                    (first ? "Bem-vindo ao Vale Simulador! Você está em "
                            : "Você chegou a ") + city.Name + ". " +
                     city.Description, !first);
                 if (first)
-                    AddMessage("Vale Simulator",
+                    AddMessage("Vale Simulador",
                         "Toque nos apps: Mapa mostra as ruas reais, " +
                         "Câmera tira foto e o ônibus escolar da " +
                         "prefeitura passa pelas escolas.", false);
@@ -210,7 +210,7 @@ namespace GemeoDigital
                     boot.BahiaDateText.Contains("/12/"))
                 {
                     _christmasAnnounced = true;
-                    AddMessage("Vale Simulator",
+                    AddMessage("Vale Simulador",
                         "É dezembro: as luzinhas de Natal estão acesas " +
                         "perto da praça. Feliz Natal!", true);
                 }
@@ -1114,7 +1114,7 @@ namespace GemeoDigital
                 if (go && i != boot.CurrentCityIndex)
                 {
                     boot.GoToCity(i);
-                    AddMessage("Vale Simulator",
+                    AddMessage("Vale Simulador",
                         "Viajando para " + city.Name + "...", false);
                     _app = App.Home;
                 }
@@ -1173,7 +1173,7 @@ namespace GemeoDigital
             }
             y += 54f * s;
             GUI.Label(new Rect(body.x + 8f * s, y, body.width - 16f * s, 88f * s),
-                      "Vale Simulator v0.5\n" +
+                      "Vale Simulador: O Centenário Mutuipense v0.5.1\n" +
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM\n" +
                       "Apps próprios do jogo, sem marcas reais.",
                       _centerSmall);

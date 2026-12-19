@@ -31,7 +31,7 @@ namespace GemeoDigital.Editor
     ///  1. [InitializeOnLoad]: assim que o editor da nuvem abre o
     ///     projeto, antes de importar/buildar;
     ///  2. IPreprocessBuildWithReport (callbackOrder bem cedo);
-    ///  3. menu "Vale Simulator > Configurar para as lojas".
+    ///  3. menu "Vale Simulador > Configurar para as lojas".
     /// Idempotente: so escreve o que estiver diferente.
     /// </summary>
     internal static class ConfiguracaoVisual
@@ -217,18 +217,18 @@ namespace GemeoDigital.Editor
     /// APIs graficas, color space Linear, shaders, icone.
     ///
     /// ATENCAO - decisoes do Joao antes do primeiro envio a loja:
-    /// - Nome definitivo do app (definido pelo Joao em 19/12/2026): "Vale Simulator".
+    /// - Nome oficial completo (confirmado pelo Joao em 19/12/2026): "Vale Simulador: O Centenario Mutuipense"; productName curto: "Vale Simulador".
     /// - Bundle id (provisorio: com.joaopedro.valesimulator; lancamento gratuito por APK/link, sem loja paga).
     ///   Depois que o app e publicado, o bundle id NUNCA pode mudar.
     /// </summary>
     [InitializeOnLoad]
     public class PreBuildNuvem : IPreprocessBuildWithReport
     {
-        private const string NomeProduto = "Vale Simulator";
+        private const string NomeProduto = "Vale Simulador";
         private const string Empresa = "Joao Pedro Oliveira Silva";
         private const string BundleId = "com.joaopedro.valesimulator";
-        private const string Versao = "0.5.0";
-        private const int CodigoVersao = 5;
+        private const string Versao = "0.5.1";
+        private const int CodigoVersao = 6;
         private const string CenaPrincipal = "Assets/Scenes/Main.unity";
 
         // Roda assim que o editor (local ou da nuvem) abre o

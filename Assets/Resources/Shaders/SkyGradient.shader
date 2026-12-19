@@ -1,6 +1,6 @@
 Shader "GemeoDigital/SkyGradient"
 {
-    // v0.5 — Ceu proprio do Vale Simulator (Built-in RP), em
+    // v0.5 — Ceu proprio do Vale Simulador (Built-in RP), em
     // Assets/Resources para NUNCA ser removido do build. Era um dos
     // motivos do visual "horrivel" da v0.4: o ceu dependia de
     // Shader.Find("Skybox/Procedural"), que o stripping remove

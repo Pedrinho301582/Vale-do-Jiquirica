@@ -6,24 +6,24 @@ using UnityEngine;
 namespace GemeoDigital.Editor
 {
     /// <summary>
-    /// Menu "Vale Simulator > Configurar para as lojas".
+    /// Menu "Vale Simulador > Configurar para as lojas".
     /// Ajusta os PlayerSettings para publicacao na Google Play e na
     /// App Store. Rodar uma vez no Unity 6 antes do primeiro build.
     ///
     /// ATENCAO - decisoes do Joao antes do primeiro envio:
-    /// - Nome definitivo do app (definido pelo Joao em 19/12/2026): "Vale Simulator".
+    /// - Nome oficial completo (confirmado pelo Joao em 19/12/2026): "Vale Simulador: O Centenario Mutuipense"; productName curto: "Vale Simulador".
     /// - Bundle id (provisorio: com.joaopedro.valesimulator; lancamento gratuito por APK/link, sem loja paga).
     ///   Depois que o app e publicado, o bundle id NUNCA pode mudar.
     /// </summary>
     public static class ConfigurarLojas
     {
-        private const string NomeProduto = "Vale Simulator";
+        private const string NomeProduto = "Vale Simulador";
         private const string Empresa = "Joao Pedro Oliveira Silva";
         private const string BundleId = "com.joaopedro.valesimulator";
-        private const string Versao = "0.5.0";
-        private const int CodigoVersao = 5;
+        private const string Versao = "0.5.1";
+        private const int CodigoVersao = 6;
 
-        [MenuItem("Vale Simulator/Configurar para as lojas")]
+        [MenuItem("Vale Simulador/Configurar para as lojas")]
         public static void Configurar()
         {
             // Identidade do app (as duas lojas)
@@ -79,7 +79,7 @@ namespace GemeoDigital.Editor
             }
 
             AssetDatabase.SaveAssets();
-            EditorUtility.DisplayDialog("Vale Simulator",
+            EditorUtility.DisplayDialog("Vale Simulador",
                 "PlayerSettings configurados para as lojas:\n\n" +
                 "- Nome: " + NomeProduto + " (provisorio)\n" +
                 "- Bundle id: " + BundleId + " (provisorio - nao muda " +

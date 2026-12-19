@@ -284,7 +284,7 @@ namespace GemeoDigital
             _camera.allowMSAA = true;
             // Sem pós-processamento: nada de textura de profundidade.
             _camera.depthTextureMode =
-                UnityEngine.Rendering.DepthTextureMode.None;
+                DepthTextureMode.None;
             camGo.AddComponent<AudioListener>();
 
             Player = playerGo.AddComponent<PlayerController>();

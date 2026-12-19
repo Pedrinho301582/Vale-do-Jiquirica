@@ -1,6 +1,6 @@
-# Vale Simulator — Unity 6 (v0.5)
+# Vale Simulador — Unity 6 (v0.5)
 
-**Vale Simulator** é um gêmeo digital "como na vida real" das cidades de **Mutuípe, Amargosa,
+**Vale Simulador** é um gêmeo digital "como na vida real" das cidades de **Mutuípe, Amargosa,
 Jiquiriçá, Laje e Ubaíra** (Vale do Jiquiriçá, BA), feito para o João —
 que mora nas Traíras, em Mutuípe, e sonha em aparecer no Google Maps
 quando o carro do Street View passar. Aqui dentro, o carro já passa:
@@ -236,7 +236,7 @@ combinadas por material em células (culling do que está longe);
    `Main`.
 3. Em **Player Settings**: nome do jogo, pacote
    (ex.: `com.joao.gemeodigital`), orientação **Landscape**.
-   Ou rode o menu **Vale Simulator → Configurar para as lojas**
+   Ou rode o menu **Vale Simulador → Configurar para as lojas**
    (ver seção das lojas).
 4. **Build** gera o `.apk` para testar no Moto G60 (copie e instale,
    permitindo fontes desconhecidas se o Android pedir), ou conecte o
@@ -382,7 +382,7 @@ O João confirmou: o destino é as duas lojas. O kit completo (guia,
 textos das fichas, política de privacidade, checklist, ícone e
 gráfico de destaque) fica na pasta `kit-lojas/` ao lado deste projeto.
 
-No Unity, rode uma vez o menu **Vale Simulator → Configurar para
+No Unity, rode uma vez o menu **Vale Simulador → Configurar para
 as lojas** (`Assets/Editor/ConfigurarLojas.cs`): ele ajusta nome do
 produto (provisório, sem acento por segurança nos builds — o nome na
 loja pode ter acento), bundle id provisório
