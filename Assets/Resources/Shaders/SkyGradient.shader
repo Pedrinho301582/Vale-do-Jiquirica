@@ -23,6 +23,7 @@ Shader "GemeoDigital/SkyGradient"
         _SunColor ("Sol (linear, HDR)", Vector) = (6,5.4,4.6,1)
         _SunDirection ("Direcao p/ o sol", Vector) = (0,0.6,-0.8,0)
         _StarAmount ("Estrelas (0 dia, 1 noite)", Range(0,1)) = 0
+        _GoldenAmount ("Dourado (0 meio-dia, 1 entardecer)", Range(0,1)) = 0
     }
     SubShader
     {
@@ -45,8 +46,10 @@ Shader "GemeoDigital/SkyGradient"
             float4 _SunColor;
             float4 _SunDirection;
             float _StarAmount;
+            float _GoldenAmount;
             float _GemeoExposure;
             float _GemeoSaturation;
+            float _GemeoWarm;
 
             struct appdata
             {
@@ -74,6 +77,9 @@ Shader "GemeoDigital/SkyGradient"
                 float exposure = _GemeoExposure > 0.01
                     ? _GemeoExposure : 1.05;
                 c *= (half)exposure;
+                half warm = (half)saturate(_GemeoWarm);
+                c *= half3(1.0 + warm * 0.07, 1.0 + warm * 0.015,
+                           1.0 - warm * 0.08);
                 c = saturate((c * (2.51 * c + 0.03)) /
                              (c * (2.43 * c + 0.59) + 0.14));
                 half saturation = _GemeoSaturation > 0.01
@@ -90,32 +96,59 @@ Shader "GemeoDigital/SkyGradient"
                 return frac(p.x * p.y);
             }
 
+            float ValueNoise(float2 p)
+            {
+                float2 cell = floor(p);
+                float2 f = frac(p);
+                f = f * f * (3.0 - 2.0 * f);
+                float a = Hash21(cell);
+                float b = Hash21(cell + float2(1, 0));
+                float c = Hash21(cell + float2(0, 1));
+                float d = Hash21(cell + float2(1, 1));
+                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+            }
+
             half4 frag(v2f i) : SV_Target
             {
                 float3 dir = normalize(i.dir);
                 float3 sunDir = normalize(_SunDirection.xyz);
                 float h = dir.y;
 
-                // Gradiente: horizonte quente embaixo, zenite em
-                // cima, chao esverdeado abaixo do horizonte.
-                float upT = pow(saturate(h), 0.55);
-                half3 col = lerp(_HorizonColor.rgb, _ZenithColor.rgb,
-                                 (half)upT);
+                // Gradiente em 3 paradas: horizonte palido/quente,
+                // faixa intermediaria e zenite profundo (ceu de
+                // foto, nao degrade de dois pontos).
+                float upT = pow(saturate(h), 0.50);
+                half3 midColor = lerp(_HorizonColor.rgb,
+                                      _ZenithColor.rgb, 0.55);
+                half3 col = lerp(_HorizonColor.rgb, midColor,
+                                 (half)saturate(upT * 1.7));
+                col = lerp(col, _ZenithColor.rgb,
+                           (half)smoothstep(0.35, 1.0, upT));
                 float downT = pow(saturate(-h), 0.6);
                 col = lerp(col, _GroundColor.rgb, (half)downT);
 
                 float sunDot = dot(dir, sunDir);
-                // Brilho do horizonte ao redor do sol (mais forte
-                // com o sol baixo: e o dourado do entardecer).
-                float horizonBand = pow(1.0 - abs(h), 6.0);
                 float sunAzimuth = pow(saturate(sunDot * 0.5 + 0.5), 4.0);
-                col += _SunColor.rgb * (half)(horizonBand * sunAzimuth
-                                              * 0.10);
-                // Halo + disco do sol (HDR: o ACES faz o ombro).
-                float halo = pow(saturate(sunDot), 90.0);
-                float disc = smoothstep(0.9993, 0.9997, sunDot);
-                col += _SunColor.rgb * (half)(halo * 0.35 + disc);
+                // Brilho quente do horizonte ao redor do sol: faixa
+                // larga e suave + faixa estreita intensa no
+                // entardecer (o dourado que banha a cidade).
+                float horizonBand = pow(1.0 - abs(h), 5.0);
+                float horizonCore = pow(1.0 - abs(h), 14.0);
+                col += _SunColor.rgb * (half)(
+                    horizonBand * sunAzimuth * (0.06 + _GoldenAmount * 0.10) +
+                    horizonCore * sunAzimuth * _GoldenAmount * 0.16);
+                // Bruma fina colada no horizonte (profundidade):
+                // mistura um fio da cor do horizonte na base do ceu.
+                float haze = pow(1.0 - saturate(abs(h) * 3.2), 2.0);
+                col = lerp(col, _HorizonColor.rgb * 1.04, (half)(haze * 0.35));
 
+                // Espalhamento p/ frente (Mie barato): clarao ao
+                // redor do sol mesmo alto, halo e disco HDR.
+                float mie = pow(saturate(sunDot), 8.0) * 0.10
+                          + pow(saturate(sunDot), 64.0) * 0.38;
+                float halo = pow(saturate(sunDot), 220.0);
+                float disc = smoothstep(0.9993, 0.9997, sunDot);
+                col += _SunColor.rgb * (half)(mie + halo * 0.55 + disc);
                 // Estrelas simples a noite (hash por celula de
                 // direcao), sumindo perto do horizonte.
                 if (_StarAmount > 0.01)
@@ -130,6 +163,28 @@ Shader "GemeoDigital/SkyGradient"
                                * step(0.93, rnd);
                     col += (half)(star * _StarAmount
                                   * smoothstep(0.05, 0.35, h) * 0.8);
+                }
+
+                // Cirros finos bem altos (fbm de 3 oitavas na
+                // direcao do olhar, esticados pelo vento): veu
+                // branco de dia, rosado no entardecer, some a noite.
+                if (h > 0.03 && _StarAmount < 0.7)
+                {
+                    float2 cirrusUv = dir.xz / (h + 0.18);
+                    float cirrus = ValueNoise(cirrusUv * float2(1.4, 4.2))
+                        * 0.55
+                        + ValueNoise(cirrusUv * float2(3.1, 9.0) + 7.3)
+                        * 0.30
+                        + ValueNoise(cirrusUv * float2(6.5, 18.0) + 3.1)
+                        * 0.15;
+                    float cirrusMask = smoothstep(0.58, 0.85, cirrus)
+                        * smoothstep(0.03, 0.22, h)
+                        * (1.0 - _StarAmount);
+                    half3 cirrusColor = lerp(
+                        half3(1.05, 1.03, 1.0),
+                        _SunColor.rgb * 0.22, (half)_GoldenAmount);
+                    col = lerp(col, cirrusColor,
+                               (half)(cirrusMask * 0.38));
                 }
 
                 col = GemeoGrade(col);

@@ -61,11 +61,11 @@ namespace GemeoDigital
             if (tex != null)
             {
                 tex.wrapMode = TextureWrapMode.Repeat;
-                // Aniso 8: rua/chão em ângulo rasante (olhando a rua
-                // ao longe) continua nítido no Adreno 618 sem custar
-                // como o 16. Mip bias leve segura o detalhe.
-                tex.anisoLevel = 8;
-                tex.mipMapBias = -0.15f;
+                // Aniso 16 + mip bias negativo: rua/chão em ângulo
+                // rasante nítido até longe (gráfico máximo, ordem
+                // do João; o Adreno 618 aguenta a banda extra).
+                tex.anisoLevel = 16;
+                tex.mipMapBias = -0.30f;
             }
             return tex;
         }
@@ -169,6 +169,44 @@ namespace GemeoDigital
         }
 
         // Genéricos / carros
+        /// <summary>Fachadas do atlas procedural (v0.7): albedo
+        /// 2048² com janela/porta/placa/sujeira assadas + normal e
+        /// roughness derivados (vidro reflete, reboco fosco). Um
+        /// material só para todas as casas/comércios/prédios.
+        /// _Glossiness é multiplicador do mapa de roughness.</summary>
+        public static Material Facade
+        {
+            get
+            {
+                Material mat;
+                if (Cache.TryGetValue("Facade", out mat)) return mat;
+                mat = new Material(PbrShader);
+                mat.name = "Gemeo_Facade";
+                if (mat.HasProperty("_Color"))
+                    mat.SetColor("_Color", White);
+                if (mat.HasProperty("_MainTex"))
+                    mat.SetTexture("_MainTex", FacadeAtlas.Albedo);
+                if (mat.HasProperty("_BumpMap"))
+                {
+                    mat.SetTexture("_BumpMap", FacadeAtlas.NormalMap);
+                    mat.SetFloat("_BumpScale", 1.15f);
+                }
+                if (mat.HasProperty("_RoughMap"))
+                {
+                    mat.SetTexture("_RoughMap",
+                                   FacadeAtlas.RoughnessMap);
+                    mat.SetFloat("_RoughOn", 1f);
+                }
+                if (mat.HasProperty("_Glossiness"))
+                    mat.SetFloat("_Glossiness", 1.0f);
+                if (mat.HasProperty("_Metallic"))
+                    mat.SetFloat("_Metallic", 0f);
+                if (mat.HasProperty("_Cull")) mat.SetInt("_Cull", 0);
+                Cache["Facade"] = mat;
+                return mat;
+            }
+        }
+
         /// <summary>Cor por vértice pura, fosco (detalhes, copas, fios).</summary>
         public static Material Plain
         {

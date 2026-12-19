@@ -11,6 +11,9 @@ namespace GemeoDigital
     ///   de cidade. Sem depender de teclado.
     /// Andar mantém os olhos a ~1,7 m do chão seguindo o relevo SRTM
     /// (v0.4): sobe e desce as ladeiras junto com as ruas.
+    /// v0.7: colisão com casas/prédios (CollisionWorld) andando e
+    /// voando baixo — desliza ao longo da parede, não atravessa.
+    /// Voando acima do telhado, passa por cima normalmente.
     /// </summary>
     public class PlayerController : MonoBehaviour
     {
@@ -24,6 +27,8 @@ namespace GemeoDigital
         private float _yaw;
         private float _pitch;
         private Camera _camera;
+        private float _bobPhase;   // balanço leve ao andar
+        private float _bobAmount;
 
         // Toque
         private int _joystickTouchId = -1;
@@ -62,7 +67,14 @@ namespace GemeoDigital
 
         private void Update()
         {
-            if (InputLocked) return;
+            if (InputLocked)
+            {
+                // Dirigindo, a câmera é do ônibus: sem balanço residual.
+                _bobAmount = 0f;
+                if (_camera != null)
+                    _camera.transform.localPosition = Vector3.zero;
+                return;
+            }
             HandleKeyboardCityKeys();
             if (Input.GetKeyDown(KeyCode.F)) ToggleFly();
 
@@ -277,7 +289,27 @@ namespace GemeoDigital
                 displacement = (forward * move.y + right * move.x) * speed * dt;
             }
 
-            Vector3 p = transform.position + displacement;
+            // Colisão em subpassos curtos (<= 0,25 m): mesmo correndo
+            // ou voando rápido, nenhum passo pula uma parede fina.
+            // O círculo do corpo tem 0,38 m de raio andando.
+            Vector3 p = transform.position;
+            float horizontal = Mathf.Sqrt(displacement.x * displacement.x +
+                                          displacement.z * displacement.z);
+            int steps = (int)Mathf.Clamp(
+                Mathf.CeilToInt(horizontal / 0.25f), 1, 24);
+            Vector3 stepDelta = displacement / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                Vector3 prev = p;
+                p += stepDelta;
+                float feetY = Flying ? p.y - EyeHeight
+                                     : TerrainHeight.Sample(p.x, p.z);
+                Vector3 push;
+                CollisionWorld.ResolveCircle(
+                    ref p, prev, Flying ? 0.50f : 0.38f,
+                    feetY, feetY + 1.80f, out push);
+            }
+
             float groundY = TerrainHeight.Sample(p.x, p.z);
             if (Flying)
                 p.y = Mathf.Clamp(p.y, groundY + 2.0f, groundY + 650f);
@@ -291,6 +323,24 @@ namespace GemeoDigital
                 if (Mathf.Abs(p.y - targetY) > 6f) p.y = targetY;
             }
             transform.position = p;
+
+            // Balanço de cabeça discreto ao andar (some voando/parado):
+            // dá sensação de corpo sem enjoar.
+            float moveAmount = (!Flying && dt > 0f)
+                ? Mathf.Clamp01(horizontal / dt / WalkSpeed) : 0f;
+            _bobAmount = Mathf.Lerp(_bobAmount, moveAmount,
+                                    Mathf.Clamp01(dt * 6f));
+            if (_bobAmount > 0.01f && _camera != null)
+            {
+                _bobPhase += dt * (fast ? 11f : 8.5f);
+                float bobY = Mathf.Sin(_bobPhase * 2f) * 0.028f *
+                             _bobAmount;
+                float bobX = Mathf.Sin(_bobPhase) * 0.016f * _bobAmount;
+                _camera.transform.localPosition =
+                    new Vector3(bobX, bobY, 0f);
+            }
+            else if (_camera != null)
+                _camera.transform.localPosition = Vector3.zero;
         }
 
         private void ApplyRotation()

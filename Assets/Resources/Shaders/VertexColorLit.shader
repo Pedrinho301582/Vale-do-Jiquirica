@@ -28,6 +28,7 @@ Shader "GemeoDigital/VertexColorLit"
             float4 _GemeoAmbient;   // luz ambiente linear (global)
             float _GemeoExposure;
             float _GemeoSaturation;
+            float _GemeoWarm;
 
             struct appdata
             {
@@ -79,6 +80,9 @@ Shader "GemeoDigital/VertexColorLit"
                 float exposure = _GemeoExposure > 0.01
                     ? _GemeoExposure : 1.05;
                 col *= (half)exposure;
+                half warm = (half)saturate(_GemeoWarm);
+                col *= half3(1.0 + warm * 0.07, 1.0 + warm * 0.015,
+                             1.0 - warm * 0.08);
                 col = saturate((col * (2.51 * col + 0.03)) /
                                (col * (2.43 * col + 0.59) + 0.14));
                 half saturation = _GemeoSaturation > 0.01

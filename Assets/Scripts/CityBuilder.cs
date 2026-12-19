@@ -61,13 +61,6 @@ namespace GemeoDigital
             new Color(0.94f, 0.88f, 0.84f), // branco quente (minoria)
         };
 
-        /// <summary>Cor de parede com peso: ~62% saturada, resto pastel.</summary>
-        private static Color PickWallColor(System.Random rng)
-        {
-            return rng.NextDouble() < 0.62
-                ? WallColors[rng.Next(10)]
-                : WallColors[10 + rng.Next(WallColors.Length - 10)];
-        }
         private static readonly Color[] RoofTints =
         {
             // terracota vivo (a textura ja e telha ceramica)
@@ -99,7 +92,7 @@ namespace GemeoDigital
         {
             public readonly MeshBuilder Terrain, Asphalt, Cobble, Dirt,
                 Concrete, Plaster, Roof, Bark, Plain, Glass, Emissive,
-                Foliage, Water, Wire;
+                Foliage, Water, Wire, Facade;
 
             public Builders()
             {
@@ -122,6 +115,9 @@ namespace GemeoDigital
                 Foliage = new MeshBuilder { CellSize = 160f };
                 Water = new MeshBuilder { CellSize = 600f };
                 Wire = new MeshBuilder { CellSize = 300f };
+                // Fachadas do atlas procedural (v0.7): UV 0..1 por
+                // face/célula do atlas, mesmo culling das paredes.
+                Facade = new MeshBuilder { CellSize = 240f };
             }
 
             public void BuildAll(Transform root)
@@ -140,6 +136,7 @@ namespace GemeoDigital
                 Foliage.BuildInto(root, "Capim", MaterialFactory.Foliage, false, false);
                 Water.BuildInto(root, "Agua", MaterialFactory.Water, false, true);
                 Wire.BuildInto(root, "Fiacao", MaterialFactory.Plain, false, false);
+                Facade.BuildInto(root, "Fachadas", MaterialFactory.Facade, true, true);
             }
         }
 
@@ -155,6 +152,10 @@ namespace GemeoDigital
             public Dictionary<long, List<Vector3>> RoadGrid =
                 new Dictionary<long, List<Vector3>>();
             public List<Vector3> RealBuildingCenters = new List<Vector3>();
+            // Casa por casa (v0.7): a vizinha nunca repete a mesma
+            // célula do atlas; o resto da unicidade vem da semente
+            // de cada casa (cor, telhado, grade, detalhes 3D).
+            public int LastFacadeVariant = -1;
 
             public int Limit(int leve, int normal, int alta)
             {
@@ -199,6 +200,7 @@ namespace GemeoDigital
             BuildPolesAndWires(ctx);
             BuildVegetation(ctx);
             BuildParkedCars(ctx);
+            BuildStreetClutter(ctx);
 
             ctx.B.BuildAll(root.transform);
             return result;
@@ -232,6 +234,105 @@ namespace GemeoDigital
             Vector3 baseCenter = P(origin, right, forward, x, y - sy * 0.5f, z);
             b.AddOrientedBox(baseCenter, right, forward,
                              new Vector3(sx, sy, sz), color, color);
+        }
+
+        // ---------- fachadas do atlas (v0.7) ----------
+
+        /// <summary>Direita de quem olha a fachada da rua. O "right"
+        /// da casa é a direção da rua e pode apontar para a esquerda
+        /// de quem olha (casa do outro lado da via) — sem isto o
+        /// texto da placa/número sairia espelhado em metade das
+        /// casas. faceRight = cross(forward, up).</summary>
+        private static Vector3 FaceRight(Vector3 forward)
+        {
+            Vector3 r = Vector3.Cross(forward, Vector3.up);
+            return r.sqrMagnitude > 0.001f ? r.normalized : Vector3.right;
+        }
+
+        /// <summary>Tom neutro quente/frio por casa: varia a célula
+        /// assada sem tingir porta/placa/cortina de outra cor.</summary>
+        private static Color FacadeTint(System.Random rng)
+        {
+            float v = 0.90f + (float)rng.NextDouble() * 0.16f;
+            float warm = (float)rng.NextDouble();
+            return new Color(v * (0.97f + warm * 0.06f), v,
+                             v * (1.03f - warm * 0.07f));
+        }
+
+        /// <summary>Quad de fachada do atlas: centro x local (ao
+        /// longo de faceRight), base y local, profundidade z.</summary>
+        private static void FacadeQuad(Ctx ctx, Vector3 origin,
+                                       Vector3 faceRight, Vector3 forward,
+                                       float xCenter, float yBottom,
+                                       float z, float width, float height,
+                                       Vector4 uv, Color tint)
+        {
+            float hw = width * 0.5f;
+            Vector3 a = P(origin, faceRight, forward, xCenter - hw,
+                          yBottom, z);
+            Vector3 b = P(origin, faceRight, forward, xCenter + hw,
+                          yBottom, z);
+            Vector3 c = P(origin, faceRight, forward, xCenter + hw,
+                          yBottom + height, z);
+            Vector3 d = P(origin, faceRight, forward, xCenter - hw,
+                          yBottom + height, z);
+            ctx.B.Facade.AddQuadUv(a, b, c, d, tint, forward,
+                new Vector2(uv.x, uv.y), new Vector2(uv.z, uv.y),
+                new Vector2(uv.z, uv.w), new Vector2(uv.x, uv.w));
+        }
+
+        /// <summary>Parede lisa do atlas (neutra, tingida pela cor do
+        /// vértice) segmentada em trechos de até ~6 m para a sujeira
+        /// não esticar; alterna variante e espelha o U.</summary>
+        private static void PlainWallQuad(Ctx ctx, Vector3 origin,
+                                          Vector3 faceRight,
+                                          Vector3 forward, float xCenter,
+                                          float yBottom, float z,
+                                          float width, float height,
+                                          Color tint, int seed,
+                                          float vMin = 0f, float vMax = 1f)
+        {
+            int segments = Mathf.Max(1,
+                Mathf.CeilToInt(width / 6f));
+            float segW = width / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                Vector4 uv = FacadeAtlas.UvPlainBand(
+                    seed + i, vMin, vMax);
+                if ((seed + i) % 2 == 1)
+                {
+                    float tmp = uv.x; uv.x = uv.z; uv.z = tmp;
+                }
+                float cx = xCenter - width * 0.5f + segW * (i + 0.5f);
+                FacadeQuad(ctx, origin, faceRight, forward, cx,
+                           yBottom, z, segW + 0.02f, height, uv, tint);
+            }
+        }
+
+        /// <summary>Grade 3D saliente sobre a janela desenhada no
+        /// atlas (paralaxe de verdade onde o olho bate).</summary>
+        private static void AddGrade3D(Ctx ctx, Vector3 origin,
+                                       Vector3 faceRight, Vector3 forward,
+                                       float xCenter, float yCenter,
+                                       float z, float w, float h)
+        {
+            Color bar = new Color(0.17f, 0.17f, 0.19f);
+            int bars = Mathf.Max(3, Mathf.RoundToInt(w / 0.22f));
+            for (int i = 0; i < bars; i++)
+            {
+                float x = xCenter - w * 0.5f +
+                          (i + 0.5f) * (w / bars);
+                Box(ctx.B.Plain, origin, faceRight, forward, x, yCenter,
+                    z, 0.035f, h, 0.035f, bar);
+            }
+            Box(ctx.B.Plain, origin, faceRight, forward, xCenter,
+                yCenter + h * 0.5f - 0.04f, z, w, 0.05f, 0.04f, bar);
+            Box(ctx.B.Plain, origin, faceRight, forward, xCenter,
+                yCenter - h * 0.5f + 0.04f, z, w, 0.05f, 0.04f, bar);
+            // soleira saliente
+            Box(ctx.B.Concrete, origin, faceRight, forward, xCenter,
+                yCenter - h * 0.5f - 0.05f, z - 0.02f, w + 0.24f,
+                0.09f, 0.24f, new Color(0.89f, 0.87f, 0.82f));
         }
 
         /// <summary>
@@ -714,6 +815,7 @@ namespace GemeoDigital
                 float tile = surface == Surface.Cobble ? 1.7f : 4.5f;
                 AddRibbon(SurfaceBuilder(ctx, surface), pts, width, tint,
                           0f, 1f / tile);
+                AddRoadWear(ctx, pts, width, surface);
 
                 bool paved = surface == Surface.Asphalt ||
                              surface == Surface.Cobble;
@@ -761,10 +863,119 @@ namespace GemeoDigital
                 float u = width * uvScale;
                 float v0 = dist * uvScale;
                 float v1 = (dist + segLen) * uvScale;
-                builder.AddQuadUv(aR, aL, bL, bR, color, Vector3.up,
+                // variação por trecho: asfalto novo/remendado e
+                // paralelepípedo gasto não têm tom único (v0.7)
+                float f0 = 0.90f + (Math.Abs(HashOf(a)) % 100) / 100f
+                           * 0.20f;
+                float f1 = 0.90f + (Math.Abs(HashOf(b)) % 100) / 100f
+                           * 0.20f;
+                Color cA = color * f0, cB = color * f1;
+                builder.AddQuadShaded(aR, aL, bL, bR,
+                    cA, cA * 0.97f, cB * 0.97f, cB,
+                    Vector3.up, Vector3.up, Vector3.up, Vector3.up,
                     new Vector2(u, v0), new Vector2(0f, v0),
                     new Vector2(0f, v1), new Vector2(u, v1));
                 dist += segLen;
+            }
+        }
+
+        /// <summary>Chão gasto/habitado (v0.7): remendo de asfalto,
+        /// mancha de óleo, trinca, areia/terra na borda, pedra
+        /// faltando no paralelepípedo. Decals fundidos nos builders
+        /// existentes (zero draw call novo), determinístico por
+        /// posição para a cidade ser sempre a mesma.</summary>
+        private static void AddRoadWear(Ctx ctx, List<Vector3> pts,
+                                        float width, Surface surface)
+        {
+            if (surface == Surface.Dirt || surface == Surface.Concrete)
+                return;
+            float half = width * 0.5f;
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                Vector3 a = pts[i], b = pts[i + 1];
+                Vector3 dir = b - a; dir.y = 0f;
+                float segLen = dir.magnitude;
+                if (segLen < 3f) continue;
+                dir /= segLen;
+                Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                int hash = Math.Abs(HashOf(a + b));
+                // remendo retangular mais escuro/novo
+                if (hash % 100 < 42)
+                {
+                    float t = 0.25f + (hash % 50) / 100f;
+                    Vector3 c = Vector3.Lerp(a, b, t) +
+                        side * ((hash % 7 - 3) * half * 0.18f);
+                    float pw = width * (0.34f + (hash % 30) / 100f);
+                    float pl = 2.2f + (hash % 40) / 10f;
+                    MeshBuilder patchBuilder = surface == Surface.Cobble
+                        ? ctx.B.Dirt : ctx.B.Asphalt;
+                    Color patch = surface == Surface.Cobble
+                        ? new Color(0.80f, 0.70f, 0.55f)
+                        : new Color(0.34f, 0.34f, 0.37f);
+                    Vector3 p0 = OnGround(c - side * pw * 0.5f -
+                                          dir * pl * 0.5f, 0.095f);
+                    Vector3 p1 = OnGround(c + side * pw * 0.5f -
+                                          dir * pl * 0.5f, 0.095f);
+                    Vector3 p2 = OnGround(c + side * pw * 0.5f +
+                                          dir * pl * 0.5f, 0.095f);
+                    Vector3 p3 = OnGround(c - side * pw * 0.5f +
+                                          dir * pl * 0.5f, 0.095f);
+                    patchBuilder.AddQuad(p0, p1, p2, p3, patch,
+                                         Vector3.up);
+                    // borda de piche do remendo
+                    ctx.B.Plain.AddQuad(
+                        OnGround(c - side * pw * 0.5f - dir * pl * 0.5f,
+                                 0.10f),
+                        OnGround(c + side * pw * 0.5f - dir * pl * 0.5f,
+                                 0.10f),
+                        OnGround(c + side * pw * 0.5f -
+                                 dir * (pl * 0.5f - 0.14f), 0.10f),
+                        OnGround(c - side * pw * 0.5f -
+                                 dir * (pl * 0.5f - 0.14f), 0.10f),
+                        new Color(0.16f, 0.16f, 0.17f), Vector3.up);
+                }
+                // mancha de óleo no meio da pista
+                if (hash % 100 >= 42 && hash % 100 < 68)
+                {
+                    Vector3 c = Vector3.Lerp(a, b, 0.5f) +
+                        side * ((hash % 5 - 2) * half * 0.22f);
+                    ctx.B.Plain.AddDisc(OnGround(c, 0.10f),
+                        side * (0.8f + (hash % 40) / 40f),
+                        dir * (1.3f + (hash % 50) / 40f), 0.55f, 10,
+                        new Color(0.13f, 0.13f, 0.15f));
+                }
+                // trinca atravessando a pista
+                if (hash % 100 >= 68 && hash % 100 < 86)
+                {
+                    Vector3 c = Vector3.Lerp(a, b,
+                        0.3f + (hash % 40) / 100f);
+                    Vector3 prev = OnGround(c - side * half * 0.85f,
+                                            0.10f);
+                    for (int k = 1; k <= 4; k++)
+                    {
+                        float f = -0.85f + k * 0.425f;
+                        Vector3 p = OnGround(
+                            c + side * (half * f) +
+                            dir * ((hash >> k) % 5 - 2) * 0.22f, 0.10f);
+                        Vector3 d = (p - prev).normalized;
+                        Vector3 perp = new Vector3(d.z, 0f, -d.x) *
+                                       0.045f;
+                        ctx.B.Plain.AddQuad(prev - perp, prev + perp,
+                                            p + perp, p - perp,
+                            new Color(0.18f, 0.17f, 0.16f), Vector3.up);
+                        prev = p;
+                    }
+                }
+                // areia/terra acumulada na borda da pista
+                if (hash % 100 >= 86)
+                {
+                    int sgn = hash % 2 == 0 ? 1 : -1;
+                    Vector3 c = Vector3.Lerp(a, b, 0.5f) +
+                        side * (sgn * (half - 0.45f));
+                    ctx.B.Dirt.AddDisc(OnGround(c, 0.095f),
+                        side * 0.55f, dir * 1.8f, 0.6f, 9,
+                        new Color(0.92f, 0.82f, 0.64f));
+                }
             }
         }
 
@@ -795,17 +1006,39 @@ namespace GemeoDigital
                     Vector3 bOut = OnGround(b + outer, 0.20f);
                     Vector3 bIn = OnGround(b + inner, 0.20f);
                     float v0 = dist * 0.3f, v1 = (dist + segLen) * 0.3f;
-                    // topo da calçada
-                    ctx.B.Concrete.AddQuadUv(aIn, aOut, bOut, bIn, walkTint,
+                    // tom por trecho: calçada remendada/suja (v0.7)
+                    int segHash = Math.Abs(HashOf(
+                        a + sideDir * s * 3f));
+                    float wf = 0.86f + (segHash % 100) / 100f * 0.22f;
+                    Color walkC = walkTint * wf;
+                    if (segHash % 9 == 0) // placa trocada, mais clara
+                        walkC = new Color(0.97f, 0.95f, 0.90f);
+                    // topo da calçada (com chanfro no meio-fio)
+                    Vector3 chamfer = sideDir * (s * 0.14f);
+                    ctx.B.Concrete.AddQuadUv(aIn + chamfer, aOut, bOut,
+                        bIn + chamfer, walkC,
                         Vector3.up, new Vector2(0f, v0),
                         new Vector2(walkWidth * 0.3f, v0),
                         new Vector2(walkWidth * 0.3f, v1),
                         new Vector2(0f, v1));
-                    // sarjeta/meio-fio (face vertical até o leito da rua)
-                    Vector3 aLow = OnGround(a + inner, 0.05f);
-                    Vector3 bLow = OnGround(b + inner, 0.05f);
-                    ctx.B.Concrete.AddQuad(aLow, bLow, bIn, aIn, curbTint,
-                                           sideDir * s);
+                    // chanfro 45° do meio-fio (pega luz diferente)
+                    Vector3 aCh = OnGround(a + inner + chamfer, 0.20f);
+                    Vector3 bCh = OnGround(b + inner + chamfer, 0.20f);
+                    Vector3 aMid = OnGround(a + inner, 0.12f);
+                    Vector3 bMid = OnGround(b + inner, 0.12f);
+                    Vector3 chamferNormal =
+                        (Vector3.up - sideDir * s).normalized;
+                    // meio-fio caiado de branco em trechos (cal)
+                    bool painted = segHash % 5 < 2;
+                    Color curbC = painted
+                        ? new Color(0.95f, 0.94f, 0.90f) : curbTint;
+                    ctx.B.Concrete.AddQuad(aMid, bMid, bCh, aCh,
+                                           curbC * 1.04f, chamferNormal);
+                    // face vertical do meio-fio até o leito da rua
+                    Vector3 aLow = OnGround(a + inner, 0.04f);
+                    Vector3 bLow = OnGround(b + inner, 0.04f);
+                    ctx.B.Concrete.AddQuad(aLow, bLow, bMid, aMid,
+                                           curbC * 0.88f, sideDir * -s);
                     // faixa de sarjeta escura no pe do meio-fio (v0.5)
                     Vector3 gOff = sideDir * (s * (half - 0.38f));
                     ctx.B.Asphalt.AddQuad(
@@ -821,6 +1054,23 @@ namespace GemeoDigital
                                         j0 + jDir,
                                         new Color(0.55f, 0.54f, 0.52f),
                                         Vector3.up);
+                    // placa quebrada/terra e mato no pé do muro (v0.7)
+                    if (segHash % 100 < 30)
+                    {
+                        Vector3 c = Vector3.Lerp(a, b, 0.5f) +
+                            sideDir * (s * (half + walkWidth * 0.55f));
+                        ctx.B.Dirt.AddDisc(OnGround(c, 0.215f),
+                            sideDir * 0.5f, dir * 0.9f, 0.55f, 9,
+                            new Color(0.84f, 0.74f, 0.58f));
+                    }
+                    if (segHash % 100 >= 30 && segHash % 100 < 52)
+                    {
+                        Vector3 c = Vector3.Lerp(a, b, 0.4f) +
+                            sideDir * (s * (half + 0.22f));
+                        ctx.B.Plain.AddDisc(OnGround(c, 0.22f),
+                            sideDir * 0.16f, dir * 1.1f, 0.5f, 8,
+                            new Color(0.30f, 0.52f, 0.24f));
+                    }
                 }
                 dist += segLen;
             }
@@ -845,6 +1095,14 @@ namespace GemeoDigital
                 if (segLen < 0.05f) continue;
                 dir /= segLen;
                 Vector3 sideDir = new Vector3(dir.z, 0f, -dir.x);
+                // tinta gasta: alguns trechos quase apagados (v0.7)
+                int lineHash = Math.Abs(HashOf(a));
+                Color yellowC = lineHash % 7 == 0
+                    ? Color.Lerp(yellow, new Color(0.40f, 0.40f, 0.42f),
+                                 0.65f)
+                    : yellow * (0.88f + (lineHash % 20) / 100f);
+                Color edgeC = lineHash % 6 == 0
+                    ? edge * 0.62f : edge;
                 if (mainRoad)
                 {
                     // dupla amarela continua
@@ -856,7 +1114,8 @@ namespace GemeoDigital
                             OnGround(a + off - s, 0.12f),
                             OnGround(a + off + s, 0.12f),
                             OnGround(b + off + s, 0.12f),
-                            OnGround(b + off - s, 0.12f), yellow, Vector3.up);
+                            OnGround(b + off - s, 0.12f), yellowC,
+                            Vector3.up);
                     }
                 }
                 else
@@ -872,7 +1131,7 @@ namespace GemeoDigital
                         ctx.B.Plain.AddQuad(
                             OnGround(p0 - s, 0.12f), OnGround(p0 + s, 0.12f),
                             OnGround(p1 + s, 0.12f), OnGround(p1 - s, 0.12f),
-                            yellow, Vector3.up);
+                            yellowC, Vector3.up);
                     }
                 }
                 // linhas de bordo brancas
@@ -884,7 +1143,7 @@ namespace GemeoDigital
                         OnGround(a + off - s, 0.12f),
                         OnGround(a + off + s, 0.12f),
                         OnGround(b + off + s, 0.12f),
-                        OnGround(b + off - s, 0.12f), edge, Vector3.up);
+                        OnGround(b + off - s, 0.12f), edgeC, Vector3.up);
                 }
                 dist += segLen;
             }
@@ -920,7 +1179,7 @@ namespace GemeoDigital
                     }
                 }
             }
-            int cap = ctx.Limit(64, 100, 150);
+            int cap = ctx.Limit(72, 130, 190);
             int placed = 0;
             Color zebra = new Color(0.95f, 0.94f, 0.90f);
             foreach (KeyValuePair<long, int> pair in degree)
@@ -1029,10 +1288,38 @@ namespace GemeoDigital
                 if (Vector3.Dot(outward, mid - centroid) < 0f)
                     outward = -outward;
                 Color c = (i % 2 == 0) ? wall : wall * 0.90f;
-                ctx.B.Plaster.AddQuad(
-                    new Vector3(a.x, baseY, a.z), new Vector3(b.x, baseY, b.z),
-                    new Vector3(b.x, topY, b.z), new Vector3(a.x, topY, a.z),
-                    c, outward);
+                // Parede viva do atlas (v0.7): célula neutra tingida,
+                // segmentada por trecho e por andar para o barrado
+                // ficar no térreo e a sujeira não esticar.
+                {
+                    Vector3 dirE = edge.normalized;
+                    Vector3 faceR = FaceRight(outward);
+                    // origem no meio da aresta, base em baseY
+                    Vector3 org = new Vector3(mid.x, baseY, mid.z);
+                    float edgeLen0 = edge.magnitude;
+                    float totalH = topY - baseY;
+                    int floors = Mathf.Max(1,
+                        Mathf.CeilToInt(totalH / 3.1f));
+                    float floorH = totalH / floors;
+                    for (int fl = 0; fl < floors; fl++)
+                    {
+                        // térreo usa a célula inteira (barrado);
+                        // andares de cima, acima do barrado
+                        float vMin = fl == 0 ? 0f : 0.30f;
+                        PlainWallQuad(ctx, org, faceR, outward, 0f,
+                            fl * floorH, 0.02f, edgeLen0, floorH,
+                            c, seed + i * 3 + fl, vMin, 1f);
+                    }
+                    // canto/pilastra de esquina em algumas arestas
+                    if ((seed + i) % 3 == 0)
+                    {
+                        Vector3 corner = new Vector3(a.x, baseY, a.z) +
+                            outward * 0.06f;
+                        Box(ctx.B.Plaster, corner, dirE, outward, 0f,
+                            totalH * 0.5f, 0f, 0.34f, totalH, 0.14f,
+                            c * 1.06f);
+                    }
+                }
                 // Platibanda (beiral de laje) no topo da parede
                 Vector3 aOut = a + outward * 0.18f;
                 Vector3 bOut = b + outward * 0.18f;
@@ -1160,38 +1447,55 @@ namespace GemeoDigital
             }
         }
 
-        /// <summary>Janela com esquadria, profundidade e soleira numa
-        /// parede qualquer (dir = ao longo da parede, outward = fora).</summary>
+        /// <summary>Janela numa parede qualquer (dir = ao longo da
+        /// parede, outward = fora): painel do atlas (esquadria,
+        /// vidro, cortina, grade desenhada) + grade/soleira 3D
+        /// salientes. v0.7: substitui as caixas lisas da v0.6.</summary>
         private static void AddWindowOnWall(Ctx ctx, Vector3 pos, Vector3 dir,
                                             Vector3 outward, float centerY,
                                             float w, float h, int seed)
         {
-            Vector3 origin = new Vector3(pos.x, 0f, pos.z);
-            // moldura branca saliente
-            Box(ctx.B.Plain, origin, dir, outward, 0f, centerY, 0.02f,
-                w + 0.16f, h + 0.16f, 0.10f, FrameWhite);
-            // vidro recuado (profundidade de verdade)
-            Box(ctx.B.Glass, origin, dir, outward, 0f, centerY, 0.05f,
-                w, h, 0.06f, DarkGlass);
-            // cruzeta da esquadria
-            Box(ctx.B.Plain, origin, dir, outward, 0f, centerY, 0.09f,
-                0.05f, h, 0.03f, FrameWhite);
-            Box(ctx.B.Plain, origin, dir, outward, 0f, centerY, 0.09f,
-                w, 0.05f, 0.03f, FrameWhite);
-            // soleira
-            Box(ctx.B.Concrete, origin, dir, outward, 0f,
-                centerY - h * 0.5f - 0.05f, 0.08f,
-                w + 0.28f, 0.09f, 0.22f, new Color(0.90f, 0.89f, 0.85f));
-            // grade de protecao em parte das janelas (rua brasileira)
+            Vector3 faceR = FaceRight(outward);
+            Vector3 origin = new Vector3(pos.x, centerY - h * 0.5f,
+                                         pos.z);
+            int variant = Math.Abs(seed) % FacadeAtlas.ResidentialCount;
+            FacadeQuad(ctx, origin, faceR, outward, 0f, 0f, 0.045f,
+                       w + 0.22f, h + 0.18f,
+                       FacadeAtlas.UvWindowPanel(variant),
+                       Color.white);
+            // moldura saliente (topo e laterais) = profundidade
+            Vector3 boxOrigin = new Vector3(pos.x, 0f, pos.z);
+            Box(ctx.B.Plain, boxOrigin, faceR, outward, 0f,
+                centerY + h * 0.5f + 0.07f, 0.07f, w + 0.30f, 0.10f,
+                0.14f, FrameWhite);
+            for (int sgn = -1; sgn <= 1; sgn += 2)
+                Box(ctx.B.Plain, boxOrigin, faceR, outward,
+                    sgn * (w * 0.5f + 0.10f), centerY, 0.07f, 0.10f,
+                    h + 0.16f, 0.14f, FrameWhite);
             if (seed % 3 == 0)
-                for (int bar = -1; bar <= 1; bar++)
-                    Box(ctx.B.Plain, origin, dir, outward, bar * w * 0.28f,
-                        centerY, 0.13f, 0.035f, h + 0.10f, 0.035f,
-                        new Color(0.20f, 0.20f, 0.22f));
-            // janela acesa à noite em parte das casas
+                AddGrade3D(ctx, boxOrigin, faceR, outward, 0f, centerY,
+                           0.13f, w, h);
+            else
+                // soleira mesmo sem grade
+                Box(ctx.B.Concrete, boxOrigin, faceR, outward, 0f,
+                    centerY - h * 0.5f - 0.05f, 0.10f, w + 0.28f,
+                    0.09f, 0.24f, new Color(0.90f, 0.89f, 0.85f));
+            // janela acesa à noite em parte das casas (véu quente
+            // sobre o vidro; de dia lê como cortina clara)
             if (seed % 4 == 0)
-                Box(ctx.B.Emissive, origin, dir, outward, 0f, centerY, 0.085f,
-                    w * 0.92f, h * 0.92f, 0.02f, WindowGlow);
+                Box(ctx.B.Emissive, boxOrigin, faceR, outward, 0f,
+                    centerY, 0.06f, w * 0.86f, h * 0.86f, 0.02f,
+                    WindowGlow);
+            // ar-condicionado de janela em algumas (caixa saliente)
+            if (seed % 7 == 3)
+            {
+                Box(ctx.B.Plain, boxOrigin, faceR, outward, 0f,
+                    centerY - h * 0.28f, 0.30f, w * 0.72f, 0.52f,
+                    0.48f, new Color(0.90f, 0.90f, 0.88f));
+                Box(ctx.B.Plain, boxOrigin, faceR, outward, 0f,
+                    centerY - h * 0.28f, 0.55f, w * 0.60f, 0.38f,
+                    0.03f, new Color(0.42f, 0.44f, 0.46f));
+            }
         }
 
         // ---------- casas geradas detalhadas ----------
@@ -1208,7 +1512,7 @@ namespace GemeoDigital
             int generated = 0;
             // v0.5: rua cheia de casa (celulas menores pagam a conta
             // no culling; ver Builders).
-            int maxHouses = ctx.Limit(620, 860, 1180);
+            int maxHouses = ctx.Limit(680, 1140, 1540);
 
             var orderedRoads = new List<OsmRoad>(ctx.Data.roads);
             orderedRoads.Sort(delegate (OsmRoad a, OsmRoad b)
@@ -1238,15 +1542,15 @@ namespace GemeoDigital
                     dir /= segLen;
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
 
-                    float spacing = 11f + (float)rng.NextDouble() * 5.5f;
+                    float spacing = 10.2f + (float)rng.NextDouble() * 4.6f;
                     for (float d = spacing * 0.5f; d < segLen; d += spacing)
                     {
                         Vector3 streetPoint = a + dir * d;
                         float distCenter = Vector3.Distance(streetPoint,
                                                             ctx.Center);
                         if (distCenter > 2700f) continue;
-                        float density = distCenter < 800f ? 0.97f
-                                      : distCenter < 1800f ? 0.72f : 0.38f;
+                        float density = distCenter < 800f ? 0.99f
+                                      : distCenter < 1800f ? 0.84f : 0.52f;
 
                         for (int sIdx = -1; sIdx <= 1; sIdx += 2)
                         {
@@ -1274,12 +1578,12 @@ namespace GemeoDigital
                                                     houseCenter.z) > 0.85f)
                                 continue;
 
-                            float w = 6.8f + (float)rng.NextDouble() * 4.2f;
+                            float w = 7.2f + (float)rng.NextDouble() * 3.1f;
                             bool twoFloors = rng.NextDouble() >
                                 (mainRoad || distCenter < 500f ? 0.68 : 0.84);
                             float h = twoFloors
-                                ? 5.8f + (float)rng.NextDouble() * 1.2f
-                                : 3.1f + (float)rng.NextDouble() * 1.0f;
+                                ? 6.0f + (float)rng.NextDouble() * 0.7f
+                                : 3.25f + (float)rng.NextDouble() * 0.6f;
                             bool commercial = commercialLot;
                             Vector3 forward = -side * sIdx; // frente p/ rua
                             Vector3 origin = new Vector3(
@@ -1306,7 +1610,16 @@ namespace GemeoDigital
             return Vector3.Distance(p, ctx.Center);
         }
 
-        /// <summary>Uma casa/prédio misto completo, frente em +forward.</summary>
+        /// <summary>
+        /// Uma casa/prédio misto completo, frente em +forward.
+        /// Casa por casa (v0.7): cada casa nasce de uma semente
+        /// própria — célula do atlas (nunca igual à vizinha), tom,
+        /// telhado (tipo/inclinação/cor), grade, varanda/sacada,
+        /// pilastra, luminária, vaso, muro/portão, caixa d'água,
+        /// antena/parabólica e ar-condicionado variam por casa.
+        /// Estilo geral das ruas do interior baiano, modelagem
+        /// própria: nenhuma fachada específica é copiada de foto.
+        /// </summary>
         /// <param name="centerToRoadCenter">distancia do centro da
         /// casa ao eixo da rua (para o muro nao invadir a calcada).</param>
         private static void AddHouse(Ctx ctx, Vector3 origin, Vector3 right,
@@ -1315,27 +1628,121 @@ namespace GemeoDigital
                                      float centerToRoadCenter, float halfRoad)
         {
             System.Random rng = ctx.Rng;
-            Color wall = PickWallColor(rng);
-            Color roofTint = RoofTints[rng.Next(RoofTints.Length)];
+            int houseSeed = rng.Next(1000000);
             float front = depth * 0.5f;
             float groundY = 0.30f; // origin está 0,30 m abaixo do chão
+            float totalH = h + groundY;
+            Vector3 faceR = FaceRight(forward);
+            // v0.7 colisão: casa gerada é parede de verdade
+            CollisionWorld.AddBox(origin, right, forward, w * 0.5f,
+                                  depth * 0.5f, origin.y, origin.y + totalH);
+
+            // --- variante do atlas (vizinha nunca repete) ---
+            int variant, code;
+            if (commercial)
+            {
+                variant = rng.Next(FacadeAtlas.CommercialCount);
+                code = 100 + variant;
+            }
+            else if (twoFloors)
+            {
+                variant = rng.Next(FacadeAtlas.TwoFloorCount);
+                code = 200 + variant;
+            }
+            else
+            {
+                variant = rng.Next(FacadeAtlas.ResidentialCount);
+                code = variant;
+            }
+            if (code == ctx.LastFacadeVariant)
+            {
+                int count = commercial ? FacadeAtlas.CommercialCount
+                    : twoFloors ? FacadeAtlas.TwoFloorCount
+                    : FacadeAtlas.ResidentialCount;
+                variant = (variant + 1) % count;
+                code = commercial ? 100 + variant
+                    : twoFloors ? 200 + variant : variant;
+            }
+            ctx.LastFacadeVariant = code;
+
+            Color wall = commercial
+                ? FacadeAtlas.WallColorCommercial(variant)
+                : twoFloors ? FacadeAtlas.WallColorTwoFloor(variant)
+                : FacadeAtlas.WallColorResidential(variant);
+            Color accent = commercial
+                ? FacadeAtlas.SignColorCommercial(variant)
+                : twoFloors ? FacadeAtlas.AccentColorTwoFloor(variant)
+                : FacadeAtlas.AccentColorResidential(variant);
+            Color trim = rng.NextDouble() < 0.6 ? accent
+                : SignColors[rng.Next(SignColors.Length)];
+            Color roofTint = RoofTints[rng.Next(RoofTints.Length)] *
+                (0.92f + (float)rng.NextDouble() * 0.16f);
+            Color tint = FacadeTint(rng);
 
             // Fundação / baldrame
             Box(ctx.B.Concrete, origin, right, forward, 0f, groundY - 0.15f,
                 0f, w + 0.3f, 0.5f, depth + 0.3f,
                 new Color(0.72f, 0.70f, 0.66f));
-            // Paredes
+            // Corpo (sombra/solidez) + laterais/fundos do atlas
             ctx.B.Plaster.AddOrientedBox(
                 P(origin, right, forward, 0f, 0f, 0f), right, forward,
-                new Vector3(w, h + groundY, depth), wall, wall * 0.95f);
-            // Faixa/barrado na base da fachada
-            Box(ctx.B.Plaster, origin, right, forward, 0f, groundY + 0.45f,
-                front + 0.03f, w + 0.06f, 0.9f, 0.08f, wall * 0.72f);
-            // Faixa de cor contrastante no topo da fachada (moldura)
-            Color trim = SignColors[rng.Next(SignColors.Length)];
-            Box(ctx.B.Plaster, origin, right, forward, 0f,
-                h + groundY - 0.28f, front + 0.04f, w + 0.08f, 0.42f,
-                0.10f, trim);
+                new Vector3(w, totalH, depth), wall * 0.92f,
+                wall * 0.88f);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Vector3 outward = right * s;
+                PlainWallQuad(ctx, origin, FaceRight(outward), outward,
+                              0f, 0f, w * 0.5f + 0.02f, depth, totalH,
+                              wall * (s > 0 ? 0.96f : 0.90f),
+                              houseSeed + s);
+            }
+            PlainWallQuad(ctx, origin, FaceRight(-forward), -forward,
+                          0f, 0f, front + 0.02f, w, totalH, wall * 0.88f,
+                          houseSeed + 7);
+
+            // --- fachada da frente (atlas) ---
+            FacadeAtlas.Layout layout = twoFloors && !commercial
+                ? FacadeAtlas.LayoutTwoFloor(variant)
+                : FacadeAtlas.LayoutResidential(variant);
+            if (commercial && twoFloors)
+            {
+                // térreo comercial + andar de cima liso com janelas
+                FacadeQuad(ctx, origin, faceR, forward, 0f, 0f,
+                           front + 0.03f, w, 3.55f,
+                           FacadeAtlas.UvCommercial(variant), tint);
+                PlainWallQuad(ctx, origin, faceR, forward, 0f, 3.55f,
+                              front + 0.03f, w, totalH - 3.55f, wall,
+                              houseSeed + 3, 0.30f, 1f);
+                int wins = Mathf.Max(2, Mathf.FloorToInt(w / 2.7f));
+                for (int i = 0; i < wins; i++)
+                {
+                    float fx = -w * 0.5f + (i + 0.5f) * (w / wins);
+                    Vector3 wp = P(origin, faceR, forward, fx, 0f,
+                                   front + 0.03f);
+                    AddWindowOnWall(ctx, wp, faceR, forward,
+                                    origin.y + groundY + 4.55f,
+                                    1.15f, 1.3f, houseSeed + i * 13);
+                }
+            }
+            else if (commercial)
+            {
+                FacadeQuad(ctx, origin, faceR, forward, 0f, 0f,
+                           front + 0.03f, w, totalH,
+                           FacadeAtlas.UvCommercial(variant), tint);
+            }
+            else if (twoFloors)
+            {
+                FacadeQuad(ctx, origin, faceR, forward, 0f, 0f,
+                           front + 0.03f, w, totalH,
+                           FacadeAtlas.UvTwoFloor(variant), tint);
+            }
+            else
+            {
+                FacadeQuad(ctx, origin, faceR, forward, 0f, 0f,
+                           front + 0.03f, w, totalH,
+                           FacadeAtlas.UvResidential(variant), tint);
+            }
+
             // Quintal da frente pavimentado (concreto/terra), nao grama
             float yardDepth = Mathf.Max(0.6f,
                 centerToRoadCenter - halfRoad - 1.85f - front);
@@ -1350,75 +1757,62 @@ namespace GemeoDigital
             bool slabRoof = commercial || rng.NextDouble() < 0.30;
             if (slabRoof)
             {
-                // Laje com platibanda e marquise
+                // Laje com platibanda (frente do atlas, tingida)
                 Box(ctx.B.Concrete, origin, right, forward, 0f,
-                    h + groundY + 0.12f, 0f, w + 0.5f, 0.24f, depth + 0.5f,
+                    totalH + 0.12f, 0f, w + 0.5f, 0.24f, depth + 0.5f,
                     new Color(0.84f, 0.82f, 0.78f));
-                Box(ctx.B.Plaster, origin, right, forward, 0f,
-                    h + groundY + 0.45f, front + 0.18f, w + 0.5f, 0.55f,
-                    0.18f, wall * 1.02f);
+                PlainWallQuad(ctx, origin, faceR, forward, 0f,
+                              totalH + 0.18f, front + 0.28f, w + 0.5f,
+                              0.55f, wall * 1.02f, houseSeed + 11,
+                              0.30f, 1f);
                 Box(ctx.B.Plaster, origin, right, forward, -w * 0.5f - 0.16f,
-                    h + groundY + 0.45f, 0f, 0.18f, 0.55f, depth + 0.5f, wall);
+                    totalH + 0.45f, 0f, 0.18f, 0.55f, depth + 0.5f, wall);
                 Box(ctx.B.Plaster, origin, right, forward, w * 0.5f + 0.16f,
-                    h + groundY + 0.45f, 0f, 0.18f, 0.55f, depth + 0.5f, wall);
+                    totalH + 0.45f, 0f, 0.18f, 0.55f, depth + 0.5f, wall);
             }
             else
             {
                 AddGableRoof(ctx, origin, right, forward, w, depth,
-                             h + groundY, 1.5f + (float)rng.NextDouble() * 0.7f,
+                             totalH,
+                             1.30f + (float)rng.NextDouble() * 1.05f,
                              roofTint, wall);
             }
 
             if (commercial)
-                AddCommercialGroundFloor(ctx, origin, right, forward, w, front);
+                AddCommercialDetails(ctx, origin, faceR, forward, w,
+                                     front, groundY, variant, accent,
+                                     houseSeed);
             else
-                AddResidentialFront(ctx, origin, right, forward, w, front,
-                                    groundY, yardDepth);
+                AddResidentialDetails(ctx, origin, faceR, forward, w,
+                                      front, groundY, totalH, layout,
+                                      trim, yardDepth, twoFloors,
+                                      houseSeed);
 
-            if (twoFloors)
-            {
-                int windows = Mathf.Max(2, Mathf.FloorToInt(w / 2.6f));
-                for (int i = 0; i < windows; i++)
-                {
-                    float x = -w * 0.5f + (i + 0.5f) * (w / windows);
-                    Vector3 wp = P(origin, right, forward, x, 0f, front + 0.02f);
-                    AddWindowOnWall(ctx, wp, right, forward,
-                                    origin.y + groundY + 4.35f, 1.15f, 1.3f,
-                                    rng.Next(100));
-                }
-                if (!commercial && rng.NextDouble() < 0.45)
-                {
-                    // Sacada com guarda-corpo
-                    Box(ctx.B.Concrete, origin, right, forward, 0f,
-                        groundY + 3.55f, front + 0.55f, w * 0.7f, 0.14f,
-                        1.1f, new Color(0.88f, 0.86f, 0.82f));
-                    for (int i = 0; i <= 8; i++)
-                    {
-                        float x = -w * 0.35f + i * (w * 0.7f / 8f);
-                        Box(ctx.B.Plain, origin, right, forward, x,
-                            groundY + 4.05f, front + 1.05f, 0.045f, 0.9f,
-                            0.045f, new Color(0.25f, 0.25f, 0.27f));
-                    }
-                    Box(ctx.B.Plain, origin, right, forward, 0f,
-                        groundY + 4.52f, front + 1.05f, w * 0.7f, 0.06f,
-                        0.06f, new Color(0.25f, 0.25f, 0.27f));
-                }
-            }
-
-            // Janelas laterais
+            // Janelas laterais (posição/altura únicas por casa)
             for (int s = -1; s <= 1; s += 2)
             {
-                if (rng.NextDouble() < 0.35) continue;
+                if (rng.NextDouble() < 0.30) continue;
                 Vector3 outward = right * s;
-                Vector3 wp = P(origin, right, forward, s * (w * 0.5f + 0.02f),
-                               0f, (float)(rng.NextDouble() - 0.5) * depth * 0.4f);
-                AddWindowOnWall(ctx, wp, forward, outward,
-                                origin.y + groundY + 1.7f, 1.0f, 1.15f,
-                                rng.Next(100));
+                int sideWins = rng.NextDouble() < 0.35 ? 2 : 1;
+                for (int i = 0; i < sideWins; i++)
+                {
+                    float lz = (float)(rng.NextDouble() - 0.5) *
+                               depth * 0.55f;
+                    float wy = groundY + 1.55f +
+                        (float)rng.NextDouble() * 0.45f +
+                        (twoFloors && i == 1 ? 2.9f : 0f);
+                    Vector3 wp = P(origin, right, forward,
+                                   s * (w * 0.5f + 0.03f), 0f, lz);
+                    AddWindowOnWall(ctx, wp, forward, outward,
+                                    origin.y + wy,
+                                    0.95f + (float)rng.NextDouble() * 0.3f,
+                                    1.10f + (float)rng.NextDouble() * 0.3f,
+                                    houseSeed + s * 31 + i * 7);
+                }
             }
 
             AddRoofAccessories(ctx, origin, right, forward, w, depth,
-                               h + groundY, slabRoof);
+                               totalH, slabRoof);
             if (!commercial)
             {
                 AddFrontWallAndGate(ctx, origin, right, forward, w, front,
@@ -1459,131 +1853,284 @@ namespace GemeoDigital
             }
         }
 
-        private static void AddResidentialFront(Ctx ctx, Vector3 origin,
-                                                Vector3 right, Vector3 forward,
-                                                float w, float front,
-                                                float groundY, float yardDepth)
+        /// <summary>Camada 3D única da casa residencial sobre a
+        /// fachada do atlas: grade, soleira, degrau, varanda/sacada,
+        /// pilastra, moldura, luminária, vaso, basculante.</summary>
+        private static void AddResidentialDetails(
+            Ctx ctx, Vector3 origin, Vector3 faceR, Vector3 forward,
+            float w, float front, float groundY, float totalH,
+            FacadeAtlas.Layout layout, Color trim, float yardDepth,
+            bool twoFloors, int houseSeed)
         {
             System.Random rng = ctx.Rng;
-            // Porta com batente, degrau e (às vezes) varanda
-            float doorX = w * 0.24f;
-            Box(ctx.B.Plain, origin, right, forward, doorX, groundY + 1.08f,
-                front + 0.04f, 1.06f, 2.22f, 0.12f, FrameWhite);
-            Color doorColor = SignColors[rng.Next(SignColors.Length)] * 0.85f;
-            Box(ctx.B.Plain, origin, right, forward, doorX, groundY + 1.05f,
-                front + 0.08f, 0.92f, 2.10f, 0.08f, doorColor);
-            Box(ctx.B.Plain, origin, right, forward, doorX + 0.34f,
-                groundY + 1.05f, front + 0.14f, 0.05f, 0.05f, 0.05f,
-                new Color(0.80f, 0.72f, 0.35f)); // maçaneta
-            Box(ctx.B.Concrete, origin, right, forward, doorX, groundY + 0.06f,
-                front + 0.45f, 1.5f, 0.14f, 0.9f,
-                new Color(0.84f, 0.82f, 0.78f));
-
-            // Janelas da frente com veneziana em parte delas
-            int windows = w > 9f ? 3 : 2;
-            for (int i = 0; i < windows; i++)
+            float winW = layout.WindowW * w;
+            float winH = layout.WindowH * totalH;
+            // janelas do térreo: grade 3D e/ou soleira
+            foreach (float fx in layout.WindowX)
             {
-                float x = -w * 0.5f + (i + 0.5f) * (w / windows);
-                if (Mathf.Abs(x - doorX) < 1.3f) continue;
-                Vector3 wp = P(origin, right, forward, x, 0f, front + 0.02f);
-                AddWindowOnWall(ctx, wp, right, forward,
-                                origin.y + groundY + 1.75f, 1.25f, 1.35f,
-                                rng.Next(100));
-                if (rng.NextDouble() < 0.4)
+                float x = (fx - 0.5f) * w;
+                float y = layout.WindowY * totalH;
+                if (layout.HasGrade || rng.NextDouble() < 0.30)
+                    AddGrade3D(ctx, origin, faceR, forward, x, y,
+                               front + 0.14f, winW, winH);
+                else
+                    Box(ctx.B.Concrete, origin, faceR, forward, x,
+                        y - winH * 0.5f - 0.05f, front + 0.10f,
+                        winW + 0.26f, 0.09f, 0.26f,
+                        new Color(0.89f, 0.87f, 0.82f));
+                // vaso de flor na soleira de algumas
+                if (rng.NextDouble() < 0.28)
                 {
-                    Color shutter = SignColors[rng.Next(SignColors.Length)];
-                    Box(ctx.B.Plain, origin, right, forward, x - 0.85f,
-                        groundY + 1.75f, front + 0.06f, 0.42f, 1.35f, 0.05f,
-                        shutter);
-                    Box(ctx.B.Plain, origin, right, forward, x + 0.85f,
-                        groundY + 1.75f, front + 0.06f, 0.42f, 1.35f, 0.05f,
-                        shutter);
+                    Vector3 pot = P(origin, faceR, forward,
+                                    x + winW * 0.28f,
+                                    y - winH * 0.5f + 0.02f,
+                                    front + 0.18f);
+                    ctx.B.Plain.AddCylinder(pot, 0.11f, 0.20f, 7,
+                        new Color(0.66f, 0.36f, 0.22f), 0.14f);
+                    ctx.B.Plain.AddSphereScaled(
+                        pot + Vector3.up * 0.30f,
+                        new Vector3(0.17f, 0.13f, 0.17f), 6, 4,
+                        Color.Lerp(LeafB, LeafSun,
+                                   (float)rng.NextDouble()));
                 }
             }
+            // janelas do andar de cima (2 andares)
+            if (twoFloors)
+                foreach (float fx in layout.UpperWindowX)
+                {
+                    float x = (fx - 0.5f) * w;
+                    float y = layout.UpperWindowY * totalH;
+                    Box(ctx.B.Concrete, origin, faceR, forward, x,
+                        y - winH * 0.5f - 0.05f, front + 0.10f,
+                        winW + 0.26f, 0.09f, 0.26f,
+                        new Color(0.89f, 0.87f, 0.82f));
+                    if (rng.NextDouble() < 0.25)
+                        AddGrade3D(ctx, origin, faceR, forward, x, y,
+                                   front + 0.14f, winW, winH);
+                }
 
-            if (yardDepth > 2.05f && rng.NextDouble() < 0.42)
+            float doorX = (layout.DoorX - 0.5f) * w;
+            // degrau + tapete da porta
+            Box(ctx.B.Concrete, origin, faceR, forward, doorX,
+                groundY + 0.05f, front + 0.42f, 1.55f, 0.13f, 0.85f,
+                new Color(0.84f, 0.82f, 0.78f));
+            Box(ctx.B.Plain, origin, faceR, forward, doorX,
+                groundY + 0.13f, front + 0.42f, 0.95f, 0.03f, 0.55f,
+                trim * 0.85f);
+            // luminária de parede ao lado da porta
+            if (rng.NextDouble() < 0.65)
             {
-                // Varanda: laje fina sobre duas colunas + piso
-                float porchW = w * 0.72f;
-                Box(ctx.B.Concrete, origin, right, forward, 0f,
+                float lx = doorX + (layout.DoorX > 0.5f ? -0.85f : 0.85f);
+                Box(ctx.B.Plain, origin, faceR, forward, lx,
+                    groundY + 2.35f, front + 0.12f, 0.10f, 0.10f,
+                    0.22f, new Color(0.22f, 0.22f, 0.24f));
+                Box(ctx.B.Emissive, origin, faceR, forward, lx,
+                    groundY + 2.22f, front + 0.20f, 0.17f, 0.20f,
+                    0.17f, LampGlow);
+            }
+            // vaso grande ao lado da porta
+            if (rng.NextDouble() < 0.5)
+            {
+                float vx = doorX + (layout.DoorX > 0.5f ? 0.95f : -0.95f);
+                Vector3 pot = P(origin, faceR, forward, vx, groundY,
+                                front + 0.38f);
+                ctx.B.Plain.AddCylinder(pot, 0.20f, 0.42f, 8,
+                    new Color(0.62f, 0.34f, 0.20f), 0.26f);
+                ctx.B.Plain.AddSphereScaled(pot + Vector3.up * 0.72f,
+                    new Vector3(0.34f, 0.42f, 0.34f), 7, 5,
+                    Color.Lerp(LeafA, LeafSun,
+                               (float)rng.NextDouble()));
+            }
+            // pilastras de canto / moldura do topo (identidade)
+            if (rng.NextDouble() < 0.55)
+                for (int s = -1; s <= 1; s += 2)
+                    Box(ctx.B.Plaster, origin, faceR, forward,
+                        s * (w * 0.5f - 0.17f), totalH * 0.5f,
+                        front + 0.05f, 0.34f, totalH, 0.12f, trim);
+            if (rng.NextDouble() < 0.5)
+                Box(ctx.B.Plaster, origin, faceR, forward, 0f,
+                    totalH - 0.16f, front + 0.06f, w + 0.06f, 0.30f,
+                    0.12f, trim);
+            // basculante pequeno (banheiro/cozinha) em posição única
+            if (rng.NextDouble() < 0.45)
+            {
+                float bx = (float)(rng.NextDouble() - 0.5) * w * 0.8f;
+                if (Mathf.Abs(bx - doorX) > 1.2f)
+                {
+                    Vector3 wp = P(origin, faceR, forward, bx, 0f,
+                                   front + 0.03f);
+                    AddWindowOnWall(ctx, wp, faceR, forward,
+                                    origin.y + totalH - 0.75f,
+                                    0.70f, 0.52f, houseSeed + 99);
+                }
+            }
+            // varanda sobre a porta (quintal fundo)
+            if (!twoFloors && yardDepth > 2.05f &&
+                rng.NextDouble() < 0.42)
+            {
+                float porchW = 3.1f + (float)rng.NextDouble() * 1.2f;
+                Box(ctx.B.Concrete, origin, faceR, forward, doorX,
                     groundY + 0.10f, front + 1.0f, porchW, 0.20f, 2.0f,
                     new Color(0.86f, 0.80f, 0.72f));
-                Box(ctx.B.Roof, origin, right, forward, 0f,
-                    groundY + 2.85f, front + 1.0f, porchW + 0.5f, 0.16f,
-                    2.4f, RoofTints[rng.Next(RoofTints.Length)]);
+                Box(ctx.B.Roof, origin, faceR, forward, doorX,
+                    groundY + 2.82f, front + 1.0f, porchW + 0.5f,
+                    0.16f, 2.4f, RoofTints[rng.Next(RoofTints.Length)]);
                 for (int s = -1; s <= 1; s += 2)
                     ctx.B.Plaster.AddCylinder(
-                        P(origin, right, forward, s * porchW * 0.46f,
-                          groundY + 0.2f, front + 1.85f),
-                        0.11f, 2.55f, 8, FrameWhite);
+                        P(origin, faceR, forward,
+                          doorX + s * porchW * 0.46f, groundY + 0.2f,
+                          front + 1.85f),
+                        0.11f, 2.52f, 8, FrameWhite);
+            }
+            // sacada do andar de cima
+            if (twoFloors && rng.NextDouble() < 0.45)
+            {
+                float balcW = w * (0.55f +
+                    (float)rng.NextDouble() * 0.25f);
+                float balcY = layout.UpperWindowY * totalH -
+                              winH * 0.5f - 0.18f;
+                Box(ctx.B.Concrete, origin, faceR, forward, 0f,
+                    balcY, front + 0.55f, balcW, 0.14f, 1.1f,
+                    new Color(0.88f, 0.86f, 0.82f));
+                int rails = Mathf.RoundToInt(balcW / 0.45f);
+                for (int i = 0; i <= rails; i++)
+                {
+                    float x = -balcW * 0.5f + i * (balcW / rails);
+                    Box(ctx.B.Plain, origin, faceR, forward, x,
+                        balcY + 0.50f, front + 1.05f, 0.045f, 0.9f,
+                        0.045f, new Color(0.25f, 0.25f, 0.27f));
+                }
+                Box(ctx.B.Plain, origin, faceR, forward, 0f,
+                    balcY + 0.97f, front + 1.05f, balcW, 0.06f,
+                    0.06f, new Color(0.25f, 0.25f, 0.27f));
+                // roupa/vaso na sacada
+                if (rng.NextDouble() < 0.5)
+                    Box(ctx.B.Plain, origin, faceR, forward,
+                        balcW * 0.28f, balcY + 0.72f, front + 1.08f,
+                        0.85f, 0.55f, 0.03f,
+                        SignColors[rng.Next(SignColors.Length)]);
             }
         }
 
-        private static void AddCommercialGroundFloor(Ctx ctx, Vector3 origin,
-                                                     Vector3 right,
-                                                     Vector3 forward,
-                                                     float w, float front)
+        /// <summary>Camada 3D do comércio sobre a vitrine do atlas:
+        /// marquise, toldo listrado, placa perpendicular legível dos
+        /// dois lados, engradado, cavalete, freezer externo.</summary>
+        private static void AddCommercialDetails(
+            Ctx ctx, Vector3 origin, Vector3 faceR, Vector3 forward,
+            float w, float front, float groundY, int variant,
+            Color sign, int houseSeed)
         {
             System.Random rng = ctx.Rng;
-            float groundY = 0.30f;
-            Color sign = SignColors[rng.Next(SignColors.Length)];
-            // Vão comercial aberto e escuro + pilares
-            Box(ctx.B.Plain, origin, right, forward, 0f, groundY + 1.45f,
-                front + 0.03f, w * 0.86f, 2.9f, 0.14f,
-                new Color(0.10f, 0.10f, 0.11f));
-            // Vitrine de vidro com reflexo + mercadoria colorida dentro
-            Box(ctx.B.Glass, origin, right, forward, -w * 0.20f,
-                groundY + 1.35f, front + 0.12f, w * 0.44f, 2.3f, 0.06f,
-                DarkGlass);
-            for (int shelf = 0; shelf < 3; shelf++)
-                for (int item = 0; item < 4; item++)
-                    Box(ctx.B.Plain, origin, right, forward,
-                        -w * 0.38f + item * w * 0.12f,
-                        groundY + 0.65f + shelf * 0.62f, front + 0.07f,
-                        w * 0.085f, 0.42f, 0.04f,
-                        SignColors[rng.Next(SignColors.Length)]);
-            // Porta de vidro da loja + montantes da vitrine
-            Box(ctx.B.Glass, origin, right, forward, w * 0.30f,
-                groundY + 1.25f, front + 0.12f, w * 0.20f, 2.5f, 0.06f,
-                DarkGlass);
-            for (int mull = 0; mull < 4; mull++)
-                Box(ctx.B.Plain, origin, right, forward,
-                    -w * 0.42f + mull * w * 0.15f, groundY + 1.35f,
-                    front + 0.16f, 0.07f, 2.3f, 0.05f, FrameWhite);
-            // Placa perpendicular (bandeira) visivel ao longo da rua
-            Box(ctx.B.Plain, origin, right, forward, w * 0.47f,
-                groundY + 3.35f, front + 0.75f, 0.10f, 0.95f, 1.35f, sign);
-            for (int s = -1; s <= 1; s += 2)
-                Box(ctx.B.Plaster, origin, right, forward, s * w * 0.46f,
-                    groundY + 1.5f, front + 0.10f, 0.32f, 3.0f, 0.32f,
-                    FrameWhite);
-            // Marquise + placa genérica (sem letreiro copiado de ninguém)
-            Box(ctx.B.Concrete, origin, right, forward, 0f, groundY + 3.05f,
-                front + 0.85f, w + 0.4f, 0.18f, 1.9f,
+            // marquise
+            Box(ctx.B.Concrete, origin, faceR, forward, 0f,
+                groundY + 3.02f, front + 0.85f, w + 0.4f, 0.18f, 1.9f,
                 new Color(0.88f, 0.86f, 0.82f));
-            Box(ctx.B.Plain, origin, right, forward, 0f, groundY + 3.55f,
-                front + 0.14f, w * 0.92f, 0.85f, 0.16f, sign);
-            Box(ctx.B.Emissive, origin, right, forward, 0f, groundY + 3.55f,
-                front + 0.23f, w * 0.80f, 0.55f, 0.03f,
-                new Color(1.0f, 0.95f, 0.85f));
-            // Toldo inclinado em parte das lojas
+            // pilares da frente
+            for (int s = -1; s <= 1; s += 2)
+                Box(ctx.B.Plaster, origin, faceR, forward,
+                    s * w * 0.46f, groundY + 1.5f, front + 0.10f,
+                    0.32f, 3.0f, 0.32f, FrameWhite);
+            // toldo listrado inclinado
+            if (rng.NextDouble() < 0.68)
+            {
+                int stripes = 9;
+                float awnW = w * 0.86f;
+                for (int i = 0; i < stripes; i++)
+                {
+                    float x0 = -awnW * 0.5f + i * (awnW / stripes);
+                    float x1 = x0 + awnW / stripes;
+                    Vector3 a = P(origin, faceR, forward, x0,
+                                  groundY + 2.78f, front + 0.16f);
+                    Vector3 b = P(origin, faceR, forward, x1,
+                                  groundY + 2.78f, front + 0.16f);
+                    Vector3 c = P(origin, faceR, forward, x1,
+                                  groundY + 2.28f, front + 1.58f);
+                    Vector3 d = P(origin, faceR, forward, x0,
+                                  groundY + 2.28f, front + 1.58f);
+                    Color stripe = i % 2 == 0 ? sign
+                        : new Color(0.96f, 0.94f, 0.90f);
+                    ctx.B.Plain.AddQuad(a, b, c, d, stripe,
+                        (forward + Vector3.up).normalized);
+                    // babado frontal do toldo
+                    Vector3 d2 = d - Vector3.up * 0.22f;
+                    Vector3 c2 = c - Vector3.up * 0.22f;
+                    ctx.B.Plain.AddQuad(d, c, c2, d2, stripe * 0.92f,
+                                        forward);
+                }
+            }
+            // placa perpendicular (bandeira) legível dos dois lados
+            float signX = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
+                ? 1f : -1f) * w * 0.44f;
+            Box(ctx.B.Plain, origin, faceR, forward, signX,
+                groundY + 2.86f, front + 0.78f, 0.09f, 0.74f, 1.38f,
+                sign);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Vector3 normal = faceR * s;
+                Vector3 signOrigin = P(origin, faceR, forward, signX,
+                                       groundY + 2.55f, front + 0.78f);
+                FacadeQuad(ctx, signOrigin, FaceRight(normal), normal,
+                           0f, 0f, 0.06f, 1.30f, 0.62f,
+                           FacadeAtlas.UvSignBand(variant),
+                           Color.white);
+            }
+            // calçada da loja
+            Box(ctx.B.Concrete, origin, faceR, forward, 0f,
+                groundY + 0.05f, front + 1.1f, w + 0.6f, 0.12f, 2.2f,
+                new Color(0.86f, 0.84f, 0.80f));
+            // engradado de garrafas + caixas na porta
+            if (rng.NextDouble() < 0.62)
+            {
+                float cx = (float)(rng.NextDouble() - 0.5) * w * 0.7f;
+                for (int stack = 0; stack < 2; stack++)
+                {
+                    Box(ctx.B.Plain, origin, faceR, forward, cx,
+                        groundY + 0.20f + stack * 0.40f, front + 1.35f,
+                        0.78f, 0.36f, 0.58f,
+                        SignColors[rng.Next(SignColors.Length)] *
+                            0.9f);
+                    for (int bt = 0; bt < 4; bt++)
+                        ctx.B.Plain.AddCylinder(
+                            P(origin, faceR, forward,
+                              cx - 0.27f + bt * 0.18f,
+                              groundY + 0.38f + stack * 0.40f,
+                              front + 1.35f),
+                            0.045f, 0.16f, 6,
+                            new Color(0.30f, 0.18f, 0.08f));
+                }
+            }
+            // cavalete de preço na calçada
             if (rng.NextDouble() < 0.5)
             {
-                Vector3 a = P(origin, right, forward, -w * 0.42f,
-                              groundY + 2.75f, front + 0.15f);
-                Vector3 b = P(origin, right, forward, w * 0.42f,
-                              groundY + 2.75f, front + 0.15f);
-                Vector3 c = P(origin, right, forward, w * 0.42f,
-                              groundY + 2.25f, front + 1.55f);
-                Vector3 d = P(origin, right, forward, -w * 0.42f,
-                              groundY + 2.25f, front + 1.55f);
-                ctx.B.Plain.AddQuad(a, b, c, d, sign * 1.05f,
-                                    (forward + Vector3.up).normalized);
+                float cx = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
+                    ? -1f : 1f) * w * 0.34f;
+                Vector3 top = P(origin, faceR, forward, cx,
+                                groundY + 0.95f, front + 1.75f);
+                Vector3 bl = P(origin, faceR, forward, cx - 0.34f,
+                               groundY + 0.02f, front + 2.05f);
+                Vector3 br = P(origin, faceR, forward, cx + 0.34f,
+                               groundY + 0.02f, front + 2.05f);
+                Vector3 tl = top - faceR * 0.34f;
+                Vector3 tr = top + faceR * 0.34f;
+                ctx.B.Plain.AddQuad(bl, br, tr, tl,
+                    new Color(0.96f, 0.94f, 0.88f), forward);
+                ctx.B.Plain.AddQuad(
+                    bl + Vector3.up * 0.55f, br + Vector3.up * 0.55f,
+                    br + Vector3.up * 0.72f, bl + Vector3.up * 0.72f,
+                    sign, forward);
             }
-            // Calçada da loja
-            Box(ctx.B.Concrete, origin, right, forward, 0f, groundY + 0.05f,
-                front + 1.1f, w + 0.6f, 0.12f, 2.2f,
-                new Color(0.86f, 0.84f, 0.80f));
+            // freezer externo ao lado da porta
+            if (rng.NextDouble() < 0.42)
+            {
+                float fx = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
+                    ? -1f : 1f) * w * 0.40f;
+                Box(ctx.B.Plain, origin, faceR, forward, fx,
+                    groundY + 0.48f, front + 0.75f, 1.25f, 0.92f,
+                    0.75f, new Color(0.92f, 0.93f, 0.95f));
+                Box(ctx.B.Glass, origin, faceR, forward, fx,
+                    groundY + 0.96f, front + 0.75f, 1.10f, 0.06f,
+                    0.60f, DarkGlass);
+            }
         }
 
         /// <summary>Telhado de duas águas com beiral, cumeeira, calha e
@@ -1607,8 +2154,37 @@ namespace GemeoDigital
             Vector3 b1 = P(origin, right, forward, -hw, eaveY, -hd);
             Vector3 nFront = (forward * roofH + Vector3.up * hd).normalized;
             Vector3 nBack = (-forward * roofH + Vector3.up * hd).normalized;
-            ctx.B.Roof.AddQuad(f0, f1, r1, r0, roofTint, nFront);
-            ctx.B.Roof.AddQuad(b0, b1, r0, r1, roofTint * 0.94f, nBack);
+            // águas com gradiente: escuro no beiral, claro na
+            // cumeeira (sujeira/sombra onde a água escorre)
+            float uvOff = (origin.x * 0.37f + origin.z * 0.53f);
+            ctx.B.Roof.AddQuadShaded(f0, f1, r1, r0,
+                roofTint * 0.78f, roofTint * 0.78f,
+                roofTint * 1.05f, roofTint * 1.05f,
+                nFront, nFront, nFront, nFront,
+                new Vector2(-hw + uvOff, uvOff) * 0.42f,
+                new Vector2(hw + uvOff, uvOff) * 0.42f,
+                new Vector2(hw, hd + roofH) * 0.42f,
+                new Vector2(-hw, hd + roofH) * 0.42f);
+            ctx.B.Roof.AddQuadShaded(b0, b1, r0, r1,
+                roofTint * 0.72f, roofTint * 0.72f,
+                roofTint * 0.98f, roofTint * 0.98f,
+                nBack, nBack, nBack, nBack,
+                new Vector2(hw, 0f) * 0.42f,
+                new Vector2(-hw, 0f) * 0.42f,
+                new Vector2(-hw, hd + roofH) * 0.42f,
+                new Vector2(hw, hd + roofH) * 0.42f);
+            // forro do beiral (embaixo) + testeira frontal
+            Color forro = new Color(0.82f, 0.78f, 0.70f);
+            ctx.B.Plain.AddQuad(
+                P(origin, right, forward, -hw, eaveY - 0.04f, hd),
+                P(origin, right, forward, hw, eaveY - 0.04f, hd),
+                P(origin, right, forward, hw, eaveY - 0.04f,
+                  depth * 0.5f),
+                P(origin, right, forward, -hw, eaveY - 0.04f,
+                  depth * 0.5f), forro * 0.82f, Vector3.down);
+            Box(ctx.B.Plain, origin, right, forward, 0f, eaveY - 0.10f,
+                hd - 0.03f, w + ov * 2f, 0.20f, 0.07f,
+                new Color(0.90f, 0.87f, 0.80f));
             // Testeiras (triângulos das empenas)
             float gw = w * 0.5f, gd = depth * 0.5f;
             ctx.B.Plaster.AddTriangle(
@@ -1657,9 +2233,19 @@ namespace GemeoDigital
                         topY + 0.45f, z, 1.7f, 1.1f, 1.7f,
                         new Color(0.88f, 0.84f, 0.78f));
                 }
-                ctx.B.Plain.AddCylinder(basePos, 0.72f, 0.9f, 10, tank);
+                ctx.B.Plain.AddCylinder(basePos, 0.72f, 0.9f, 12, tank);
+                // nervuras horizontais + tampa + cano de descida
+                for (int rib = 1; rib <= 2; rib++)
+                    ctx.B.Plain.AddCylinder(
+                        basePos + Vector3.up * (rib * 0.30f), 0.75f,
+                        0.07f, 12, tank * 0.88f);
                 ctx.B.Plain.AddCylinder(basePos + Vector3.up * 0.9f, 0.78f,
-                                        0.10f, 10, tank * 0.85f);
+                                        0.10f, 12, tank * 0.85f);
+                Vector3 pipeTop = basePos + right * 0.72f +
+                                  Vector3.up * 0.25f;
+                ctx.B.Plain.AddBeam(pipeTop,
+                    pipeTop + Vector3.down * 1.1f, 0.035f,
+                    new Color(0.85f, 0.85f, 0.84f), 5);
             }
             if (rng.NextDouble() < 0.55)
             {
@@ -1688,8 +2274,15 @@ namespace GemeoDigital
                                     0.04f, new Color(0.6f, 0.6f, 0.62f), 5);
                 Vector3 dishCenter = basePos + Vector3.up * 1.05f;
                 Vector3 dishForward = (forward * 0.7f + Vector3.up).normalized;
-                ctx.B.Plain.AddDisc(dishCenter, right, dishForward, 0.62f, 12,
+                ctx.B.Plain.AddDisc(dishCenter, right, dishForward, 0.62f, 14,
                                     new Color(0.88f, 0.88f, 0.90f));
+                // braço do LNB até o foco da parabólica
+                Vector3 lnb = dishCenter + dishForward * 0.55f;
+                ctx.B.Plain.AddBeam(dishCenter, lnb, 0.025f,
+                    new Color(0.45f, 0.46f, 0.48f), 4);
+                Box(ctx.B.Plain, lnb, right, forward, 0f, 0f, 0f,
+                    0.12f, 0.12f, 0.22f,
+                    new Color(0.85f, 0.85f, 0.87f));
             }
             if (rng.NextDouble() < 0.40)
             {
@@ -1701,6 +2294,15 @@ namespace GemeoDigital
                 Box(ctx.B.Plain, origin, right, forward, x, topY - 0.75f,
                     depth * 0.5f + 0.40f, 0.72f, 0.48f, 0.03f,
                     new Color(0.45f, 0.46f, 0.48f));
+                // ventoinha + pingos de ferrugem embaixo do split
+                ctx.B.Plain.AddDisc(
+                    P(origin, right, forward, x, topY - 0.75f,
+                      depth * 0.5f + 0.43f),
+                    right, Vector3.up, 0.19f, 12,
+                    new Color(0.28f, 0.29f, 0.31f));
+                Box(ctx.B.Plain, origin, right, forward, x,
+                    topY - 1.25f, depth * 0.5f + 0.05f, 0.30f, 0.42f,
+                    0.03f, new Color(0.55f, 0.42f, 0.30f));
             }
         }
 
@@ -1741,21 +2343,96 @@ namespace GemeoDigital
                     groundY + wallH * 0.5f, (front + lotFront) * 0.5f,
                     0.16f, wallH, lotFront - front, muro * 0.94f);
             }
-            // Portão vazado: moldura + barras verticais
-            Color gateColor = new Color(0.22f, 0.23f, 0.25f);
+            // Portão único por casa: vazado ou chapa fechada, cor
+            // própria (preto/branco/verde/azul/ferrugem)
+            Color[] gateColors =
+            {
+                new Color(0.20f, 0.21f, 0.23f),
+                new Color(0.90f, 0.89f, 0.86f),
+                new Color(0.14f, 0.42f, 0.30f),
+                new Color(0.14f, 0.34f, 0.66f),
+                new Color(0.52f, 0.32f, 0.20f),
+            };
+            Color gateColor = gateColors[rng.Next(gateColors.Length)];
             float gateH = wallH + 0.25f;
             Box(ctx.B.Plain, origin, right, forward, gateX,
                 groundY + gateH - 0.05f, lotFront, gateW, 0.09f, 0.06f,
                 gateColor);
             Box(ctx.B.Plain, origin, right, forward, gateX,
                 groundY + 0.18f, lotFront, gateW, 0.09f, 0.06f, gateColor);
-            int bars = 9;
-            for (int i = 0; i < bars; i++)
+            Box(ctx.B.Plain, origin, right, forward, gateX,
+                groundY + gateH * 0.52f, lotFront, gateW, 0.07f, 0.05f,
+                gateColor);
+            if (rng.NextDouble() < 0.38)
             {
-                float x = gateX - gateW * 0.5f + (i + 0.5f) * (gateW / bars);
-                Box(ctx.B.Plain, origin, right, forward, x,
-                    groundY + gateH * 0.5f, lotFront, 0.045f, gateH, 0.045f,
-                    gateColor);
+                // chapa fechada ondulada
+                Box(ctx.B.Plain, origin, right, forward, gateX,
+                    groundY + gateH * 0.5f, lotFront, gateW, gateH,
+                    0.05f, gateColor * 0.94f);
+                for (int rib = 0; rib < 7; rib++)
+                    Box(ctx.B.Plain, origin, right, forward,
+                        gateX - gateW * 0.42f + rib * gateW * 0.14f,
+                        groundY + gateH * 0.5f, lotFront + 0.04f,
+                        0.07f, gateH * 0.96f, 0.04f, gateColor * 1.08f);
+            }
+            else
+            {
+                int bars = 9;
+                for (int i = 0; i < bars; i++)
+                {
+                    float x = gateX - gateW * 0.5f +
+                              (i + 0.5f) * (gateW / bars);
+                    Box(ctx.B.Plain, origin, right, forward, x,
+                        groundY + gateH * 0.5f, lotFront, 0.045f,
+                        gateH, 0.045f, gateColor);
+                }
+                // diagonal de contraventamento
+                Vector3 d0 = P(origin, right, forward,
+                               gateX - gateW * 0.48f, groundY + 0.22f,
+                               lotFront);
+                Vector3 d1 = P(origin, right, forward,
+                               gateX + gateW * 0.48f,
+                               groundY + gateH - 0.12f, lotFront);
+                ctx.B.Wire.AddBeam(d0, d1, 0.028f, gateColor, 4);
+            }
+            // plaquinha no portão (cão/correio) em algumas casas
+            if (rng.NextDouble() < 0.4)
+                Box(ctx.B.Plain, origin, right, forward,
+                    gateX + gateW * 0.30f, groundY + 1.35f,
+                    lotFront + 0.06f, 0.44f, 0.30f, 0.03f,
+                    rng.NextDouble() < 0.5
+                        ? new Color(0.96f, 0.80f, 0.16f)
+                        : new Color(0.94f, 0.93f, 0.90f));
+            // cerca elétrica sobre o muro (hastes + 3 fios)
+            if (rng.NextDouble() < 0.42)
+            {
+                for (int seg = 0; seg < 2; seg++)
+                {
+                    float sx0 = seg == 0 ? leftEdge
+                        : gateX + gateW * 0.5f;
+                    float sx1 = seg == 0 ? gateX - gateW * 0.5f
+                        : rightEdge;
+                    if (sx1 - sx0 < 0.6f) continue;
+                    for (float fx = sx0; fx <= sx1; fx += 1.6f)
+                    {
+                        Vector3 hb = P(origin, right, forward, fx,
+                                       groundY + wallH + 0.08f,
+                                       lotFront);
+                        ctx.B.Wire.AddBeam(hb,
+                            hb + Vector3.up * 0.42f + forward * 0.16f,
+                            0.016f, new Color(0.30f, 0.30f, 0.32f), 4);
+                    }
+                    for (int wire = 0; wire < 3; wire++)
+                    {
+                        float wy = groundY + wallH + 0.20f +
+                                   wire * 0.13f;
+                        float wz = lotFront + 0.05f + wire * 0.05f;
+                        ctx.B.Wire.AddBeam(
+                            P(origin, right, forward, sx0, wy, wz),
+                            P(origin, right, forward, sx1, wy, wz),
+                            0.008f, WireColor, 3);
+                    }
+                }
             }
             // Caixa de medidor/correio no muro
             Box(ctx.B.Plain, origin, right, forward,
@@ -1769,8 +2446,11 @@ namespace GemeoDigital
                 Box(ctx.B.Plaster, origin, right, forward, x,
                     groundY + (wallH + 0.45f) * 0.5f, lotFront, 0.30f,
                     wallH + 0.45f, 0.30f, muro);
+                Box(ctx.B.Concrete, origin, right, forward, x,
+                    groundY + wallH + 0.48f, lotFront, 0.42f, 0.10f,
+                    0.42f, chapim);
                 Box(ctx.B.Emissive, origin, right, forward, x,
-                    groundY + wallH + 0.58f, lotFront, 0.20f, 0.20f, 0.20f,
+                    groundY + wallH + 0.64f, lotFront, 0.20f, 0.20f, 0.20f,
                     LampGlow);
             }
         }
@@ -1786,6 +2466,14 @@ namespace GemeoDigital
             float cx = (x0 + x1) * 0.5f;
             Box(ctx.B.Plaster, origin, right, forward, cx,
                 groundY + wallH * 0.5f, z, len, wallH, 0.16f, muro);
+            // face viva do atlas (umidade, barrado, grafite) (v0.7)
+            Vector3 faceR = FaceRight(forward);
+            float sign = Vector3.Dot(faceR, right) > 0f ? 1f : -1f;
+            PlainWallQuad(ctx, origin, faceR, forward, cx * sign,
+                          groundY - 0.28f, z + 0.09f, len,
+                          wallH + 0.28f, muro,
+                          Math.Abs(HashOf(origin)) + (int)(cx * 10f),
+                          0f, 0.62f);
             // chapim (pingadeira de concreto no topo do muro)
             Box(ctx.B.Concrete, origin, right, forward, cx,
                 groundY + wallH + 0.05f, z, len + 0.05f, 0.10f, 0.30f, chapim);
@@ -1873,6 +2561,18 @@ namespace GemeoDigital
                 Vector3 right = new Vector3(forward.z, 0f, -forward.x);
                 Vector3 origin = new Vector3(pos.x, groundPos.y - 0.25f, pos.z);
                 PoiType type = ClassifyPoi(poi);
+                // v0.7 colisão dos prédios de POI (praça/parque/
+                // quadra/posto ficam abertos de propósito)
+                if (type != PoiType.Square && type != PoiType.Park &&
+                    type != PoiType.Pitch && type != PoiType.Fuel)
+                {
+                    float hw = type == PoiType.School ? 10.5f
+                        : type == PoiType.Market ? 11f : 7.5f;
+                    float hd = type == PoiType.School ? 5f
+                        : type == PoiType.Market ? 6.5f : 5f;
+                    CollisionWorld.AddBox(origin, right, forward, hw, hd,
+                                          origin.y, origin.y + 9f);
+                }
                 switch (type)
                 {
                     case PoiType.Church: BuildChurch(ctx, origin, right, forward); break;
@@ -2033,7 +2733,7 @@ namespace GemeoDigital
         /// </summary>
         private static void BuildStreetSigns(Ctx ctx)
         {
-            int cap = ctx.Limit(44, 76, 116);
+            int cap = ctx.Limit(52, 104, 156);
             int placed = 0;
             var seen = new HashSet<string>();
             Color boardBlue = new Color(0.08f, 0.32f, 0.72f);
@@ -2141,6 +2841,23 @@ namespace GemeoDigital
         }
 
         /// <summary>Placa colorida atrás do letreiro.</summary>
+        /// <summary>Frente de POI com parede viva do atlas,
+        /// segmentada por andar (barrado só no térreo).</summary>
+        private static void PoiFront(Ctx ctx, Vector3 origin,
+                                     Vector3 right, Vector3 forward,
+                                     float w, float h, float z,
+                                     Color tint)
+        {
+            Vector3 faceR = FaceRight(forward);
+            int floors = Mathf.Max(1, Mathf.CeilToInt(h / 3.1f));
+            float floorH = h / floors;
+            int seed = Math.Abs(HashOf(origin));
+            for (int fl = 0; fl < floors; fl++)
+                PlainWallQuad(ctx, origin, faceR, forward, 0f,
+                              fl * floorH, z, w, floorH, tint,
+                              seed + fl * 5, fl == 0 ? 0f : 0.30f, 1f);
+        }
+
         private static void SignBand(Ctx ctx, Vector3 origin, Vector3 right,
                                      Vector3 forward, float y, float z,
                                      float width, Color color)
@@ -2177,6 +2894,10 @@ namespace GemeoDigital
             ctx.B.Plain.AddBeam(crossBase + Vector3.up * 1.15f - right * 0.45f,
                                 crossBase + Vector3.up * 1.15f + right * 0.45f,
                                 0.06f, FrameWhite, 5);
+            PoiFront(ctx, origin, right, forward, 3.4f, 11f, 7.93f,
+                     white);
+            PoiFront(ctx, origin, right, forward, 9f, 6.2f, 5.53f,
+                     white * 0.97f);
             // Porta em arco (retângulo + meio-círculo) e janela redonda
             Box(ctx.B.Plain, origin, right, forward, 0f, 1.65f, 7.95f,
                 1.9f, 3.3f, 0.14f, new Color(0.32f, 0.20f, 0.12f));
@@ -2209,6 +2930,8 @@ namespace GemeoDigital
             // Bloco de salas 2 andares
             ctx.B.Plaster.AddOrientedBox(origin, right, forward,
                 new Vector3(20f, 6.6f, 9f), wall, wall);
+            PoiFront(ctx, origin, right, forward, 20f, 6.6f, 4.53f,
+                     wall);
             Box(ctx.B.Roof, origin, right, forward, 0f, 6.85f, 0f,
                 21f, 0.35f, 10f, RoofTints[1]);
             Box(ctx.B.Plain, origin, right, forward, 0f, 3.45f, 4.56f,
@@ -2309,6 +3032,8 @@ namespace GemeoDigital
             Color green = new Color(0.10f, 0.62f, 0.38f);
             ctx.B.Plaster.AddOrientedBox(origin, right, forward,
                 new Vector3(17f, 5.4f, 10f), white, white);
+            PoiFront(ctx, origin, right, forward, 17f, 5.4f, 5.03f,
+                     white);
             Box(ctx.B.Concrete, origin, right, forward, 0f, 5.6f, 0f,
                 18f, 0.35f, 11f, new Color(0.86f, 0.87f, 0.85f));
             Box(ctx.B.Plain, origin, right, forward, 0f, 3.1f, 5.06f,
@@ -2347,6 +3072,8 @@ namespace GemeoDigital
             ctx.B.Plaster.AddOrientedBox(
                 P(origin, right, forward, 0f, 0f, -1.5f), right, forward,
                 new Vector3(18f, 6.8f, 9f), wall, wall);
+            PoiFront(ctx, origin, right, forward, 18f, 6.8f, 3.03f,
+                     wall);
             Box(ctx.B.Roof, origin, right, forward, 0f, 7.05f, -1.5f,
                 19f, 0.4f, 10f, RoofTints[0]);
             // Colunas do pórtico + frontão triangular
@@ -2621,6 +3348,8 @@ namespace GemeoDigital
             // Telhado alto de duas águas (galpão de mercado)
             AddGableRoof(ctx, origin, right, forward, 22f, 13f, 6.5f, 3.2f,
                          RoofTints[3], wall);
+            PoiFront(ctx, origin, right, forward, 22f, 6.5f, 6.53f,
+                     wall);
             // Arcada de entradas
             for (int i = 0; i < 5; i++)
             {
@@ -2643,6 +3372,8 @@ namespace GemeoDigital
             Color wall = new Color(0.94f, 0.90f, 0.82f);
             ctx.B.Plaster.AddOrientedBox(origin, right, forward,
                 new Vector3(15f, 9.5f, 10f), wall, wall);
+            PoiFront(ctx, origin, right, forward, 15f, 9.5f, 5.03f,
+                     wall);
             Box(ctx.B.Roof, origin, right, forward, 0f, 9.75f, 0f,
                 16f, 0.4f, 11f, RoofTints[0]);
             for (int floor = 0; floor < 3; floor++)
@@ -2675,21 +3406,34 @@ namespace GemeoDigital
                 new Vector3(13f, 5.6f, 9f), wall, wall);
             Box(ctx.B.Concrete, origin, right, forward, 0f, 5.85f, 0f,
                 14f, 0.35f, 10f, new Color(0.88f, 0.86f, 0.82f));
-            // Vitrine ampla + porta
-            Box(ctx.B.Glass, origin, right, forward, -2.2f, 1.65f, 4.56f,
-                7.6f, 2.9f, 0.10f, DarkGlass);
-            Box(ctx.B.Plain, origin, right, forward, 3.6f, 1.5f, 4.58f,
-                1.8f, 3.0f, 0.12f, new Color(0.16f, 0.15f, 0.14f));
-            for (int i = 0; i < 4; i++)
-                Box(ctx.B.Plain, origin, right, forward, -5.6f + i * 2.3f,
-                    1.65f, 4.64f, 0.09f, 2.9f, 0.06f, FrameWhite);
-            // Toldo
-            Vector3 a = P(origin, right, forward, -6.2f, 3.45f, 4.6f);
-            Vector3 b = P(origin, right, forward, 6.2f, 3.45f, 4.6f);
-            Vector3 c = P(origin, right, forward, 6.2f, 2.95f, 6.3f);
-            Vector3 d = P(origin, right, forward, -6.2f, 2.95f, 6.3f);
-            ctx.B.Plain.AddQuad(a, b, c, d, brand,
-                                (forward + Vector3.up).normalized);
+            // Vitrine do atlas (mercadoria, cartaz, porta de vidro)
+            // + andar de cima liso; o nome real vai no letreiro.
+            {
+                Vector3 faceR = FaceRight(forward);
+                int variant = Math.Abs(HashOf(origin)) %
+                              FacadeAtlas.CommercialCount;
+                FacadeQuad(ctx, origin, faceR, forward, 0f, 0f, 4.53f,
+                           13f, 3.55f,
+                           FacadeAtlas.UvCommercial(variant),
+                           Color.white);
+                PlainWallQuad(ctx, origin, faceR, forward, 0f, 3.55f,
+                              4.53f, 13f, 2.05f, wall,
+                              Math.Abs(HashOf(origin)), 0.30f, 1f);
+            }
+            // Toldo listrado
+            for (int i = 0; i < 11; i++)
+            {
+                float x0 = -6.2f + i * (12.4f / 11f);
+                float x1 = x0 + 12.4f / 11f;
+                Vector3 a = P(origin, right, forward, x0, 3.45f, 4.6f);
+                Vector3 b = P(origin, right, forward, x1, 3.45f, 4.6f);
+                Vector3 c = P(origin, right, forward, x1, 2.95f, 6.3f);
+                Vector3 d = P(origin, right, forward, x0, 2.95f, 6.3f);
+                ctx.B.Plain.AddQuad(a, b, c, d,
+                    i % 2 == 0 ? brand
+                        : new Color(0.96f, 0.94f, 0.90f),
+                    (forward + Vector3.up).normalized);
+            }
             SignBand(ctx, origin, right, forward, 4.15f, 5.35f, 12.5f, brand);
             if (pharmacyCross)
             {
@@ -2712,7 +3456,7 @@ namespace GemeoDigital
 
         private static void BuildPolesAndWires(Ctx ctx)
         {
-            int cap = ctx.Limit(240, 400, 600);
+            int cap = ctx.Limit(260, 520, 780);
             int placed = 0;
             foreach (RoadPath road in RoadsByCenter(ctx))
             {
@@ -2826,7 +3570,7 @@ namespace GemeoDigital
         private static void BuildVegetation(Ctx ctx)
         {
             System.Random rng = ctx.Rng;
-            int treeCap = ctx.Limit(330, 560, 900);
+            int treeCap = ctx.Limit(360, 720, 1150);
             int trees = 0;
 
             // Árvores de rua (calçada) ao longo das vias
@@ -2860,7 +3604,7 @@ namespace GemeoDigital
             }
 
             // Mata/pasto arborizado fora das ruas (morros inclusive)
-            int wildCap = ctx.Limit(230, 460, 820);
+            int wildCap = ctx.Limit(250, 620, 1100);
             int wild = 0;
             for (int attempt = 0; attempt < wildCap * 4 && wild < wildCap; attempt++)
             {
@@ -2883,7 +3627,7 @@ namespace GemeoDigital
             // Arbustos ao longo das ruas (canteiro/quintal da frente),
             // em camadas de 2-3 bolhas menores (v0.5: nada de esfera
             // gigante facetada sozinha no gramado)
-            int bushCap = ctx.Limit(220, 420, 720);
+            int bushCap = ctx.Limit(240, 560, 920);
             int bushes = 0;
             foreach (RoadPath road in RoadsByCenter(ctx))
             {
@@ -3030,7 +3774,7 @@ namespace GemeoDigital
         private static void BuildGrassTufts(Ctx ctx)
         {
             System.Random rng = ctx.Rng;
-            int cap = ctx.Limit(1900, 4600, 9200);
+            int cap = ctx.Limit(2100, 6800, 13500);
             int placed = 0;
             // Metade ao longo das ruas (pe do muro/calcada, onde o
             // jogador ve), metade espalhada no entorno.
@@ -3114,7 +3858,7 @@ namespace GemeoDigital
         private static void BuildParkedCars(Ctx ctx)
         {
             System.Random rng = ctx.Rng;
-            int cap = ctx.Limit(52, 96, 152);
+            int cap = ctx.Limit(58, 132, 205);
             int placed = 0;
             CarType[] types =
             {
@@ -3180,6 +3924,199 @@ namespace GemeoDigital
                 }
             }
             ctx.Result.ParkedCarCount = placed;
+        }
+
+        // ---------- rua suja/habitada (v0.7) ----------
+
+        /// <summary>Objetos do dia a dia na calçada: lixeira, saco
+        /// de lixo, cone, entulho, engradado, pneu, balde, caixote.
+        /// Tudo fundido nos builders por célula (zero draw call
+        /// novo); densidade máxima no Normal/Alta.</summary>
+        private static void BuildStreetClutter(Ctx ctx)
+        {
+            System.Random rng = ctx.Rng;
+            int cap = ctx.Limit(320, 760, 1250);
+            int placed = 0;
+            foreach (RoadPath road in RoadsByCenter(ctx))
+            {
+                if (placed >= cap) break;
+                if (road.Type == "service") continue;
+                float halfRoad = RoadWidth(road.Type) * 0.5f;
+                float distSince = (float)rng.NextDouble() * 22f;
+                for (int i = 0; i < road.Points.Count - 1 &&
+                                placed < cap; i++)
+                {
+                    Vector3 a = road.Points[i], b = road.Points[i + 1];
+                    Vector3 dir = b - a; dir.y = 0f;
+                    float segLen = dir.magnitude;
+                    if (segLen < 0.05f) continue;
+                    dir /= segLen;
+                    distSince += segLen;
+                    if (distSince < 13f) continue;
+                    distSince = 0f;
+                    if (rng.NextDouble() < 0.30) continue;
+                    if (Vector3.Distance(b, ctx.Center) > 1700f)
+                        continue;
+                    Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                    int s = rng.NextDouble() < 0.5 ? -1 : 1;
+                    // na calçada, junto ao meio-fio ou ao muro
+                    float off = halfRoad + 0.55f +
+                        (float)rng.NextDouble() * 1.15f;
+                    Vector3 pos = OnGround(b + side * (s * off), 0.16f);
+                    AddClutterItem(ctx, pos, dir, side,
+                                   rng.Next(8), rng);
+                    placed++;
+                    // segundo item colado (lixo chama lixo)
+                    if (rng.NextDouble() < 0.35 && placed < cap)
+                    {
+                        Vector3 pos2 = OnGround(
+                            b + dir * (0.9f +
+                                (float)rng.NextDouble()) +
+                            side * (s * off), 0.16f);
+                        AddClutterItem(ctx, pos2, dir, side,
+                                       rng.Next(8), rng);
+                        placed++;
+                    }
+                }
+            }
+        }
+
+        private static void AddClutterItem(Ctx ctx, Vector3 pos,
+                                           Vector3 dir, Vector3 side,
+                                           int kind, System.Random rng)
+        {
+            switch (kind)
+            {
+                case 0: // lixeira de rua com saco dentro
+                {
+                    Color bin = rng.NextDouble() < 0.5
+                        ? new Color(0.16f, 0.45f, 0.30f)
+                        : new Color(0.20f, 0.38f, 0.72f);
+                    ctx.B.Plain.AddCylinder(pos, 0.30f, 0.78f, 10, bin,
+                                            0.34f);
+                    ctx.B.Plain.AddCylinder(pos + Vector3.up * 0.78f,
+                                            0.36f, 0.07f, 10, bin * 0.85f);
+                    ctx.B.Plain.AddSphereScaled(
+                        pos + Vector3.up * 0.86f,
+                        new Vector3(0.27f, 0.16f, 0.27f), 8, 4,
+                        new Color(0.13f, 0.13f, 0.15f));
+                    break;
+                }
+                case 1: // sacos de lixo na calçada
+                {
+                    int bags = 1 + rng.Next(3);
+                    for (int i = 0; i < bags; i++)
+                    {
+                        Vector3 bp = pos + dir * (i * 0.55f) +
+                            side * (float)(rng.NextDouble() - 0.5) * 0.3f;
+                        float r = 0.30f + (float)rng.NextDouble() * 0.14f;
+                        Color bag = rng.NextDouble() < 0.75
+                            ? new Color(0.12f, 0.12f, 0.14f)
+                            : new Color(0.20f, 0.42f, 0.78f);
+                        ctx.B.Plain.AddSphereScaled(
+                            bp + Vector3.up * r * 0.72f,
+                            new Vector3(r, r * 0.82f, r), 8, 5, bag);
+                        // nó do saco
+                        ctx.B.Plain.AddCylinder(
+                            bp + Vector3.up * r * 1.45f, 0.05f, 0.14f,
+                            6, bag * 1.15f, 0.02f);
+                    }
+                    break;
+                }
+                case 2: // cone de trânsito
+                {
+                    Color orange = new Color(0.94f, 0.42f, 0.10f);
+                    Box(ctx.B.Plain, pos, dir, side, 0f, 0.03f, 0f,
+                        0.42f, 0.06f, 0.42f, orange * 0.9f);
+                    ctx.B.Plain.AddCylinder(pos + Vector3.up * 0.05f,
+                                            0.20f, 0.62f, 10, orange,
+                                            0.045f);
+                    ctx.B.Plain.AddCylinder(pos + Vector3.up * 0.32f,
+                                            0.135f, 0.16f, 10,
+                                            new Color(0.94f, 0.94f, 0.92f),
+                                            0.105f);
+                    break;
+                }
+                case 3: // entulho de obra
+                {
+                    for (int i = 0; i < 5; i++)
+                    {
+                        Vector3 ep = pos + dir *
+                            (float)(rng.NextDouble() - 0.5) * 1.3f +
+                            side * (float)(rng.NextDouble() - 0.5) *
+                            0.8f;
+                        float r = 0.22f + (float)rng.NextDouble() * 0.30f;
+                        ctx.B.Concrete.AddSphereScaled(
+                            ep + Vector3.up * r * 0.45f,
+                            new Vector3(r, r * 0.55f, r), 7, 4,
+                            Color.Lerp(new Color(0.62f, 0.58f, 0.52f),
+                                       new Color(0.78f, 0.70f, 0.60f),
+                                       (float)rng.NextDouble()));
+                    }
+                    // tijolos e tábua
+                    for (int i = 0; i < 4; i++)
+                        Box(ctx.B.Plain, pos, dir, side,
+                            (float)(rng.NextDouble() - 0.5) * 1.1f,
+                            0.10f + i * 0.02f,
+                            (float)(rng.NextDouble() - 0.5) * 0.7f,
+                            0.42f, 0.16f, 0.20f,
+                            new Color(0.66f, 0.36f, 0.24f));
+                    Box(ctx.B.Plain, pos, dir, side, 0.2f, 0.30f, 0f,
+                        1.7f, 0.05f, 0.28f,
+                        new Color(0.58f, 0.44f, 0.28f));
+                    break;
+                }
+                case 4: // engradado de garrafas
+                {
+                    Color crate = SignColors[rng.Next(
+                        SignColors.Length)] * 0.9f;
+                    Box(ctx.B.Plain, pos, dir, side, 0f, 0.19f, 0f,
+                        0.78f, 0.36f, 0.58f, crate);
+                    for (int bt = 0; bt < 6; bt++)
+                        ctx.B.Plain.AddCylinder(
+                            pos + dir * (-0.28f + bt % 3 * 0.28f) +
+                            side * (bt < 3 ? -0.14f : 0.14f) +
+                            Vector3.up * 0.37f,
+                            0.045f, 0.18f, 6,
+                            new Color(0.32f, 0.20f, 0.09f));
+                    break;
+                }
+                case 5: // pneu velho encostado
+                {
+                    ctx.B.Plain.AddCylinder(pos, 0.34f, 0.24f, 12,
+                        new Color(0.13f, 0.13f, 0.14f));
+                    ctx.B.Plain.AddCylinder(pos + Vector3.up * 0.20f,
+                                            0.20f, 0.06f, 12,
+                        new Color(0.30f, 0.30f, 0.32f));
+                    if (rng.NextDouble() < 0.5)
+                        ctx.B.Plain.AddCylinder(
+                            pos + Vector3.up * 0.24f, 0.33f, 0.23f,
+                            12, new Color(0.15f, 0.15f, 0.16f));
+                    break;
+                }
+                case 6: // balde / bacia
+                {
+                    Color bucket = SignColors[rng.Next(
+                        SignColors.Length)];
+                    ctx.B.Plain.AddCylinder(pos, 0.19f, 0.34f, 10,
+                                            bucket, 0.24f);
+                    ctx.B.Plain.AddCylinder(pos + Vector3.up * 0.34f,
+                                            0.25f, 0.04f, 10,
+                                            bucket * 0.85f);
+                    break;
+                }
+                default: // caixote de madeira / caixa de papelão
+                {
+                    Color boxC = rng.NextDouble() < 0.5
+                        ? new Color(0.62f, 0.48f, 0.30f)
+                        : new Color(0.76f, 0.64f, 0.46f);
+                    Box(ctx.B.Plain, pos, dir, side, 0f, 0.28f, 0f,
+                        0.72f, 0.54f, 0.58f, boxC);
+                    Box(ctx.B.Plain, pos, dir, side, 0.08f, 0.62f,
+                        0.05f, 0.58f, 0.14f, 0.46f, boxC * 1.08f);
+                    break;
+                }
+            }
         }
 
         // ---------------- triangulação (ear clipping) ----------------

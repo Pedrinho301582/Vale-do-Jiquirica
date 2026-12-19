@@ -48,6 +48,12 @@ Shader "GemeoDigital/VertexColorPBR"
         _EmissionStrength ("Emissao a noite", Float) = 0
         _EmissionAlways ("Emissao sempre (freio/seta)", Float) = 0
         _Ripple ("Ondulacao de agua (0/1)", Float) = 0
+        // v0.7: reflexo de ambiente extra (verniz de carro, vidro,
+        // agua) e especular rasante (asfalto no sol baixo). Padrao
+        // 0 = materiais antigos intactos; Bootstrap/CarFactory
+        // ligam onde faz sentido.
+        _EnvBoost ("Reflexo ambiente extra", Float) = 0
+        _GrazingBoost ("Especular rasante", Float) = 0
         _Cull ("Cull (0=dois lados, 2=frente)", Float) = 2
     }
     SubShader
@@ -71,6 +77,8 @@ Shader "GemeoDigital/VertexColorPBR"
         half _EmissionStrength;
         half _EmissionAlways;
         half _Ripple;
+        half _EnvBoost;
+        half _GrazingBoost;
         // Globais atualizados pelo Bootstrap:
         //  _GemeoNightFactor 0 de dia, 1 a noite (janelas/postes).
         //  _GemeoExposure / _GemeoSaturation: grade pela hora real.
@@ -79,18 +87,28 @@ Shader "GemeoDigital/VertexColorPBR"
         float _GemeoNightFactor;
         float _GemeoExposure;
         float _GemeoSaturation;
+        float _GemeoWarm; // calor do grade (foto dourada, Bootstrap)
 
         struct Input
         {
             float2 uv_MainTex;
             float4 color : COLOR;
             float3 worldPos;
+            float3 viewDir;
+            float3 worldNormal;
+            float3 worldRefl;
+            INTERNAL_DATA
         };
 
         half3 GemeoGrade(half3 c)
         {
             float exposure = _GemeoExposure > 0.01 ? _GemeoExposure : 1.05;
             c *= (half)exposure;
+            // Calor de foto: vermelhos sobem, azuis descem um pouco
+            // (assinatura dourada sem mexer na hora real).
+            half warm = (half)saturate(_GemeoWarm);
+            c *= half3(1.0 + warm * 0.07, 1.0 + warm * 0.015,
+                       1.0 - warm * 0.08);
             // ACES aproximado (Narkowicz): brancos com ombro suave.
             c = saturate((c * (2.51 * c + 0.03)) /
                          (c * (2.43 * c + 0.59) + 0.14));
@@ -137,10 +155,43 @@ Shader "GemeoDigital/VertexColorPBR"
                 half rough = tex2D(_RoughMap, IN.uv_MainTex).r;
                 smoothness = saturate((1.0 - rough) * _Glossiness);
             }
+            // Especular rasante: olhando a rua deitada, o asfalto
+            // espelha o ceu/sol (e escurece um fio, como asfalto
+            // bom no fim de tarde). So onde _GrazingBoost > 0.
+            half fresnel = 0;
+            if (_GrazingBoost > 0.001 || _EnvBoost > 0.001)
+            {
+                half ndv = saturate(dot(normalize(IN.viewDir),
+                                        normalize(IN.worldNormal)));
+                fresnel = pow(1.0 - ndv, 3.0);
+            }
+            if (_GrazingBoost > 0.001)
+            {
+                smoothness = saturate(smoothness +
+                                      fresnel * _GrazingBoost);
+                o.Albedo *= 1.0 - fresnel * _GrazingBoost * 0.22;
+            }
             o.Smoothness = saturate(smoothness);
             o.Metallic = _Metallic;
             o.Emission = vertexLinear *
                 (_EmissionStrength * _GemeoNightFactor + _EmissionAlways);
+
+            // Reflexo de ambiente extra (verniz/vidro/agua): o
+            // Standard ja reflete o probe, mas fraco p/ dieletrico;
+            // aqui soma a camada de verniz que faz a lataria
+            // espelhar ceu e casas ao passar. Amostra o mesmo cubo
+            // do probe (unity_SpecCube0), mip pela smoothness.
+            if (_EnvBoost > 0.001)
+            {
+                float3 reflDir = WorldReflectionVector(IN, o.Normal);
+                half mip = (1.0 - o.Smoothness) * 6.0;
+                half4 envSample = UNITY_SAMPLE_TEXCUBE_LOD(
+                    unity_SpecCube0, reflDir, mip);
+                half3 env = DecodeHDR(envSample, unity_SpecCube0_HDR);
+                half clearcoat = 0.25 + 0.75 * fresnel;
+                half3 tint = lerp(half3(1, 1, 1), o.Albedo, 0.30);
+                o.Emission += env * tint * clearcoat * _EnvBoost;
+            }
         }
         ENDCG
     }

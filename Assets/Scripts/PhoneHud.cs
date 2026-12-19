@@ -1146,7 +1146,8 @@ namespace GemeoDigital
             }
             y += 62f * s;
             GUI.Label(new Rect(body.x + 8f * s, y, body.width - 16f * s, 48f * s),
-                      "Leve é o ideal no Moto G60. Trocar a qualidade " +
+                      "Alta é o padrão: tudo como na vida real. " +
+                      "Leve só se travar. Trocar a qualidade " +
                       "recarrega a cidade.", _centerSmall);
             y += 56f * s;
 

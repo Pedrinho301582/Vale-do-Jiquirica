@@ -18,8 +18,10 @@ namespace GemeoDigital
     ///   V troca a câmera, P abre a porta, H buzina, G entra/sai.
     /// Câmeras: externa atrás do ônibus e interna no banco do
     /// motorista (painel, volante e rua pelo para-brisa grande).
-    /// Sem colisão por enquanto (igual ao resto do jogo): o ônibus
-    /// atravessa casas se o motorista errar a rua — documentado.
+    /// v0.7: colisão com casas/prédios (CollisionWorld, 3 círculos
+    /// ao longo da carroceria): bate, freia no impacto e desliza
+    /// raspando na parede — não atravessa mais a casa. A câmera
+    /// externa também não entra dentro da parede.
     /// </summary>
     public class DriveSystem : MonoBehaviour
     {
@@ -41,6 +43,7 @@ namespace GemeoDigital
         private bool _interiorCam;
         private float _bodyRoll;
         private float _bodyPitch;
+        private float _impactShake; // tranco curto ao bater na parede
         private AudioSource _horn;
         private GUIStyle _btnStyle;
         private GUIStyle _speedStyle;
@@ -84,6 +87,11 @@ namespace GemeoDigital
             _bus = CarFactory.CreateUrbanBus(boot.CurrentCityName, 5);
             _bus.name = "OnibusDoJoao";
             _bus.transform.SetParent(transform, false);
+            // Se nasceu encostado numa parede, sai dela antes de
+            // aparecer (sem pulo visível: ainda não foi desenhado).
+            Vector3 spawnPush;
+            CollisionWorld.ResolveVehicle(ref pos, pos, _yaw,
+                1.25f, 5.25f, pos.y, pos.y + 3.10f, out spawnPush);
             _bus.transform.position = pos;
             _bus.transform.rotation = Quaternion.Euler(0f, _yaw, 0f);
             _visual = _bus.GetComponent<CarVisual>();
@@ -112,6 +120,12 @@ namespace GemeoDigital
                 pos.y = TerrainHeight.Sample(pos.x, pos.z) +
                         (boot != null && boot.Player != null
                             ? boot.Player.EyeHeight : 1.7f);
+                // Desce na calçada, não dentro da parede da casa.
+                Vector3 exitPush;
+                CollisionWorld.ResolveCircle(ref pos, pos, 0.38f,
+                    pos.y - 1.7f, pos.y + 0.1f, out exitPush);
+                if (boot != null && boot.MainCamera != null)
+                    boot.MainCamera.fieldOfView = 68f;
                 if (boot != null && boot.Player != null)
                 {
                     boot.Player.InputLocked = false;
@@ -122,6 +136,7 @@ namespace GemeoDigital
             _bus = null;
             _visual = null;
             _speed = 0f;
+            _impactShake = 0f;
         }
 
         /// <summary>Troca de cidade/qualidade: o ônibus some junto
@@ -136,6 +151,8 @@ namespace GemeoDigital
             Bootstrap boot = Bootstrap.Instance;
             if (boot != null && boot.Player != null)
                 boot.Player.InputLocked = false;
+            if (boot != null && boot.MainCamera != null)
+                boot.MainCamera.fieldOfView = 68f;
         }
 
         private void Update()
@@ -195,11 +212,46 @@ namespace GemeoDigital
             }
 
             Vector3 forward = Quaternion.Euler(0f, _yaw, 0f) * Vector3.forward;
-            Vector3 pos = _bus.transform.position + forward * (_speed * dt);
+            Vector3 pos = _bus.transform.position;
+            // Subpassos de até 0,4 m com colisão: a 80 km/h o ônibus
+            // anda ~0,37 m por frame a 60 fps (0,74 m a 30 fps) e
+            // nenhuma parede fina é pulada. Bater de frente para o
+            // ônibus; raspar de lado só tira velocidade.
+            float travel = _speed * dt;
+            int steps = (int)Mathf.Clamp(
+                Mathf.CeilToInt(Mathf.Abs(travel) / 0.4f), 1, 8);
+            for (int i = 0; i < steps; i++)
+            {
+                Vector3 prev = pos;
+                pos += forward * (travel / steps);
+                Vector3 push;
+                if (CollisionWorld.ResolveVehicle(
+                        ref pos, prev, _yaw, 1.25f, 5.25f,
+                        pos.y, pos.y + 3.10f, out push) &&
+                    push.sqrMagnitude > 0.000001f)
+                {
+                    // Componente do empurrão contra o movimento =
+                    // impacto. Frente: para. Raspão: perde um pouco.
+                    float against = -Vector3.Dot(
+                        push.normalized,
+                        forward * (_speed < 0f ? -1f : 1f));
+                    if (against > 0.55f)
+                    {
+                        if (Mathf.Abs(_speed) > 2.5f)
+                            _impactShake = Mathf.Min(
+                                1f, Mathf.Abs(_speed) / 14f);
+                        _speed = 0f;
+                        travel = 0f;
+                    }
+                    else if (against > 0.05f)
+                        _speed *= 1f - 0.35f * against;
+                }
+            }
             float groundY = TerrainHeight.Sample(pos.x, pos.z) + 0.08f;
             pos.y = Mathf.Lerp(_bus.transform.position.y, groundY,
                                Mathf.Clamp01(dt * 6f));
             _bus.transform.position = pos;
+            _impactShake = Mathf.MoveTowards(_impactShake, 0f, dt * 2.6f);
 
             // Balanço da carroceria: rola na curva, mergulha no freio.
             float targetRoll = Mathf.Clamp(
@@ -211,8 +263,11 @@ namespace GemeoDigital
             float slopePitch = Mathf.Clamp(
                 -Mathf.Atan2(groundY - _bus.transform.position.y, 6f) *
                 Mathf.Rad2Deg, -12f, 12f);
+            float shake = _impactShake *
+                Mathf.Sin(Time.time * 55f) * 1.4f;
             _bus.transform.rotation = Quaternion.Euler(
-                slopePitch + _bodyPitch, _yaw, _bodyRoll);
+                slopePitch + _bodyPitch + shake, _yaw,
+                _bodyRoll + shake * 0.6f);
 
             // Rodas, freio, setas e porta
             _wheelSpin += _speed * dt / 0.48f * Mathf.Rad2Deg;
@@ -241,6 +296,16 @@ namespace GemeoDigital
             if (_bus == null) return;
             Bootstrap boot = Bootstrap.Instance;
             if (boot == null || boot.Player == null) return;
+            // FOV abre um pouco com a velocidade (sensação de
+            // estrada dos simuladores), volta ao sair do ônibus.
+            if (boot.MainCamera != null)
+            {
+                float targetFov = 68f + Mathf.Clamp01(
+                    Mathf.Abs(_speed) / MaxSpeed) * 7f;
+                boot.MainCamera.fieldOfView = Mathf.Lerp(
+                    boot.MainCamera.fieldOfView, targetFov,
+                    Mathf.Clamp01(Time.deltaTime * 3f));
+            }
             Transform player = boot.Player.transform;
             Vector3 busPos = _bus.transform.position;
             Quaternion busRot = Quaternion.Euler(0f, _yaw, 0f);
@@ -263,6 +328,10 @@ namespace GemeoDigital
                                Vector3.up * 6.2f;
                 float minY = TerrainHeight.Sample(back.x, back.z) + 2.2f;
                 if (back.y < minY) back.y = minY;
+                // Câmera externa não entra na parede da casa atrás.
+                Vector3 camPush;
+                CollisionWorld.ResolveCircle(ref back, busPos, 0.45f,
+                    back.y - 1.7f, back.y + 0.4f, out camPush);
                 player.position = Vector3.Lerp(player.position, back,
                                                Mathf.Clamp01(Time.deltaTime * 4.5f));
                 Vector3 lookAt = busPos + busRot * Vector3.forward * 9f +

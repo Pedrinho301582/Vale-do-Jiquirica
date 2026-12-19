@@ -34,6 +34,9 @@ Shader "GemeoDigital/CloudBillboard"
             float4 _Color;
             float _GemeoExposure;
             float _GemeoSaturation;
+            float _GemeoWarm;
+            float3 _GemeoSunDir;   // direcao PARA o sol (global)
+            float4 _GemeoSunColor; // cor/intensidade do sol (global)
 
             struct appdata
             {
@@ -48,6 +51,7 @@ Shader "GemeoDigital/CloudBillboard"
                 float2 uv : TEXCOORD0;
                 float4 color : COLOR;
                 float fogDist : TEXCOORD1;
+                float3 worldPos : TEXCOORD2;
             };
 
             v2f vert(appdata v)
@@ -57,6 +61,7 @@ Shader "GemeoDigital/CloudBillboard"
                 o.uv = v.uv;
                 o.color = v.color;
                 o.fogDist = -UnityObjectToViewPos(v.vertex.xyz).z;
+                o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 return o;
             }
 
@@ -65,6 +70,9 @@ Shader "GemeoDigital/CloudBillboard"
                 float exposure = _GemeoExposure > 0.01
                     ? _GemeoExposure : 1.05;
                 c *= (half)exposure;
+                half warm = (half)saturate(_GemeoWarm);
+                c *= half3(1.0 + warm * 0.07, 1.0 + warm * 0.015,
+                           1.0 - warm * 0.08);
                 c = saturate((c * (2.51 * c + 0.03)) /
                              (c * (2.43 * c + 0.59) + 0.14));
                 half saturation = _GemeoSaturation > 0.01
@@ -80,8 +88,28 @@ Shader "GemeoDigital/CloudBillboard"
                 // Variacao por vertice autorada em sRGB -> linear.
                 half3 tint = pow(saturate(i.color.rgb), 2.2)
                            * _Color.rgb;
-                half3 col = GemeoGrade(tex.rgb * tint);
-                half alpha = tex.a * i.color.a * _Color.a;
+                // Volume: base sombreada azul-cinza (a nuvem faz
+                // sombra nela mesma), topo branco de sol; o alpha
+                // da textura vira densidade p/ o miolo ficar opaco
+                // e a borda macia.
+                half density = saturate(tex.a * 1.35);
+                half baseShade = lerp(0.58, 1.06,
+                                      smoothstep(0.05, 0.85, i.uv.y));
+                half3 cloudCol = tex.rgb * tint * baseShade;
+                cloudCol = lerp(cloudCol,
+                                cloudCol * half3(0.82, 0.88, 1.05),
+                                (1.0 - smoothstep(0.0, 0.45, i.uv.y)) * 0.55);
+                // Borda dourada/prateada perto do sol: olhando na
+                // direcao do sol a nuvem acende por tras.
+                float3 viewDir = normalize(i.worldPos -
+                                           _WorldSpaceCameraPos);
+                float sunAmount = pow(saturate(
+                    dot(viewDir, normalize(_GemeoSunDir)) * 0.5 + 0.5),
+                    5.0);
+                cloudCol += _GemeoSunColor.rgb *
+                    (half)(sunAmount * (1.0 - density) * 0.30);
+                half3 col = GemeoGrade(cloudCol);
+                half alpha = pow(density, 1.25) * i.color.a * _Color.a;
 
                 // Nevoa pela metade (ver topo). unity_FogParams.z/w
                 // sao os coeficientes da nevoa linear.

@@ -89,7 +89,14 @@ namespace GemeoDigital
     /// com filetes, placas genéricas, maçanetas, espelhos, frisos,
     /// limpadores, escapamento, antena e cores comuns no Brasil.
     ///
-    /// Performance (Moto G60, modo Leve): meshes compartilhadas em
+    /// v0.7: pintura com verniz de verdade (reflexo de ambiente
+    /// extra no shader, material próprio daqui), vidro insulfilm
+    /// espelhando a rua, rodas com disco/pinça/aro detalhado,
+    /// faróis com lente e projetores, arcos de roda, molduras de
+    /// janela e interior de ônibus mais completo — tudo na mesh
+    /// em cache, zero draw call novo.
+    ///
+    /// Performance: meshes compartilhadas em
     /// cache por tipo/cor e poucos renderers por veículo em movimento
     /// (carroceria+interior numa mesh só, vidros+sombra de contato,
     /// 4 rodas, luzes, freio e 2 setas = 10; moto = 8; ônibus escolar
@@ -165,7 +172,7 @@ namespace GemeoDigital
         private static readonly Color DarkTrim = new Color(0.12f, 0.12f, 0.13f);
         // Vidro escuro reflexivo (v0.5): interior aparece de leve,
         // como insulfilm de verdade, sem virar aquario.
-        private static readonly Color GlassColor = new Color(0.07f, 0.13f, 0.20f, 0.62f);
+        private static readonly Color GlassColor = new Color(0.08f, 0.15f, 0.22f, 0.60f);
         private static readonly Color Headlight = new Color(0.92f, 0.95f, 0.98f);
         private static readonly Color Taillight = new Color(0.72f, 0.08f, 0.09f);
         private static readonly Color Plate = new Color(0.94f, 0.94f, 0.96f);
@@ -182,6 +189,90 @@ namespace GemeoDigital
         private static readonly Dictionary<string, Material> TextMaterialCache =
             new Dictionary<string, Material>();
         private static Material _glassMaterial;
+        private static Material _paintMaterial;
+        private static Material _wheelMaterial;
+        private static Material _lensMaterial;
+
+        /// <summary>Lente de farol/lanterna: clone do emissivo com
+        /// textura prismática procedural (filetes da lente de
+        /// verdade quebrando a luz).</summary>
+        private static Material LensMaterial
+        {
+            get
+            {
+                if (_lensMaterial != null) return _lensMaterial;
+                _lensMaterial = new Material(MaterialFactory.Emissive);
+                _lensMaterial.name = "Gemeo_LenteFarol";
+                SetMat(_lensMaterial, "_Glossiness", 0.92f);
+                SetMat(_lensMaterial, "_EnvBoost", 0.7f);
+                if (_lensMaterial.HasProperty("_MainTex"))
+                    _lensMaterial.SetTexture("_MainTex",
+                                             MakeLensTexture());
+                return _lensMaterial;
+            }
+        }
+
+        /// <summary>Pintura com verniz (v0.7): material próprio
+        /// clonado do CarPaint compartilhado — smoothness altíssima
+        /// + reflexo de ambiente extra (_EnvBoost do shader) para a
+        /// lataria espelhar céu/casas como carro de verdade no fim
+        /// de tarde. Metallic baixo: verniz é dielétrico.</summary>
+        private static Material PaintMaterial
+        {
+            get
+            {
+                if (_paintMaterial != null) return _paintMaterial;
+                _paintMaterial = new Material(MaterialFactory.CarPaint);
+                _paintMaterial.name = "Gemeo_PinturaVerniz";
+                SetMat(_paintMaterial, "_Glossiness", 0.97f);
+                SetMat(_paintMaterial, "_Metallic", 0.08f);
+                SetMat(_paintMaterial, "_EnvBoost", 0.85f);
+                SetMat(_paintMaterial, "_GrazingBoost", 0.20f);
+                // Texturas procedurais próprias (geradas em código,
+                // sem asset de terceiros): flake metálico na cor e
+                // variação de roughness — a lataria deixa de ser
+                // plástico liso quando o sol raspa.
+                if (_paintMaterial.HasProperty("_MainTex"))
+                    _paintMaterial.SetTexture("_MainTex",
+                                              MakePaintFlakeTexture());
+                // Roughness procedural: o verniz varia de brilho
+                // (casca-de-laranja) em vez de espelho perfeito.
+                // (Normal map criado em runtime tem formato
+                // traiçoeiro no Android; roughness é seguro.)
+                if (_paintMaterial.HasProperty("_RoughMap"))
+                {
+                    _paintMaterial.SetTexture("_RoughMap",
+                                              MakePaintRoughTexture());
+                    SetMat(_paintMaterial, "_RoughOn", 1f);
+                    SetMat(_paintMaterial, "_Glossiness", 1.18f);
+                }
+                return _paintMaterial;
+            }
+        }
+
+        /// <summary>Roda: aro/calota metálica brilhando, pneu com
+        /// sheen leve de borracha (mesmo material, cor por vértice
+        /// separa pneu de aro).</summary>
+        private static Material WheelMaterial
+        {
+            get
+            {
+                if (_wheelMaterial != null) return _wheelMaterial;
+                _wheelMaterial = new Material(MaterialFactory.Wheel);
+                _wheelMaterial.name = "Gemeo_Roda";
+                SetMat(_wheelMaterial, "_Glossiness", 0.72f);
+                SetMat(_wheelMaterial, "_Metallic", 0.55f);
+                SetMat(_wheelMaterial, "_EnvBoost", 0.55f);
+                return _wheelMaterial;
+            }
+        }
+
+        private static void SetMat(Material mat, string property,
+                                   float value)
+        {
+            if (mat != null && mat.HasProperty(property))
+                mat.SetFloat(property, value);
+        }
 
         /// <summary>Vidro transparente próprio (dá para ver o interior).
         /// Se o shader não estiver no build, cai para o vidro opaco
@@ -202,6 +293,13 @@ namespace GemeoDigital
                 _glassMaterial.name = "Gemeo_VidroCarro";
                 if (_glassMaterial.HasProperty("_Color"))
                     _glassMaterial.SetColor("_Color", Color.white);
+                // Insulfilm espelhado: reflexo forte de raspão,
+                // interior visível de frente (fresnel no shader).
+                SetMat(_glassMaterial, "_Glossiness", 0.98f);
+                SetMat(_glassMaterial, "_EnvBoost", 1.55f);
+                if (_glassMaterial.HasProperty("_MainTex"))
+                    _glassMaterial.SetTexture("_MainTex",
+                                              MakeGlassStreakTexture());
                 return _glassMaterial;
             }
         }
@@ -272,7 +370,7 @@ namespace GemeoDigital
                 GetBodyMesh(type, paint, streetView,
                             moto ? withRider : dynamicLights, urban);
             MeshRenderer bodyRenderer = body.AddComponent<MeshRenderer>();
-            bodyRenderer.sharedMaterial = MaterialFactory.CarPaint;
+            bodyRenderer.sharedMaterial = PaintMaterial;
             bodyRenderer.shadowCastingMode =
                 UnityEngine.Rendering.ShadowCastingMode.On;
             bodyRenderer.receiveShadows = true;
@@ -311,7 +409,7 @@ namespace GemeoDigital
                         0f, d.WheelRadius, zs[i] * d.WheelBase * 0.5f);
                     wheel.AddComponent<MeshFilter>().sharedMesh = wheelMesh;
                     MeshRenderer wr = wheel.AddComponent<MeshRenderer>();
-                    wr.sharedMaterial = MaterialFactory.Wheel;
+                    wr.sharedMaterial = WheelMaterial;
                     wr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
                     visual.Wheels[i] = wheel.transform;
                     if (i == 0) visual.FrontWheels[0] = wheel.transform;
@@ -332,7 +430,7 @@ namespace GemeoDigital
                         d.WheelRadius, zs[i] * d.WheelBase * 0.5f);
                     wheel.AddComponent<MeshFilter>().sharedMesh = wheelMesh;
                     MeshRenderer wr = wheel.AddComponent<MeshRenderer>();
-                    wr.sharedMaterial = MaterialFactory.Wheel;
+                    wr.sharedMaterial = WheelMaterial;
                     wr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
                     visual.Wheels[i] = wheel.transform;
                     if (i < 2) visual.FrontWheels[i] = wheel.transform;
@@ -344,7 +442,7 @@ namespace GemeoDigital
             lights.transform.SetParent(root.transform, false);
             lights.AddComponent<MeshFilter>().sharedMesh = GetLightsMesh(type);
             MeshRenderer lightsRenderer = lights.AddComponent<MeshRenderer>();
-            lightsRenderer.sharedMaterial = MaterialFactory.Emissive;
+            lightsRenderer.sharedMaterial = LensMaterial;
             lightsRenderer.shadowCastingMode =
                 UnityEngine.Rendering.ShadowCastingMode.Off;
 
@@ -381,7 +479,7 @@ namespace GemeoDigital
                 door.transform.SetParent(pivot.transform, false);
                 door.AddComponent<MeshFilter>().sharedMesh = GetSchoolDoorMesh();
                 MeshRenderer doorRenderer = door.AddComponent<MeshRenderer>();
-                doorRenderer.sharedMaterial = MaterialFactory.CarPaint;
+                doorRenderer.sharedMaterial = PaintMaterial;
                 doorRenderer.shadowCastingMode =
                     UnityEngine.Rendering.ShadowCastingMode.On;
                 visual.SchoolDoorPivot = pivot.transform;
@@ -443,7 +541,7 @@ namespace GemeoDigital
             leaf.AddComponent<MeshFilter>().sharedMesh =
                 GetUrbanDoorLeafMesh(paint, frontLeaf);
             MeshRenderer leafRenderer = leaf.AddComponent<MeshRenderer>();
-            leafRenderer.sharedMaterial = MaterialFactory.CarPaint;
+            leafRenderer.sharedMaterial = PaintMaterial;
             leafRenderer.shadowCastingMode =
                 UnityEngine.Rendering.ShadowCastingMode.On;
             return pivot.transform;
@@ -520,7 +618,7 @@ namespace GemeoDigital
 
         private static Mesh GetLightsMesh(CarType type)
         {
-            string key = "lights3_" + type;
+            string key = "lights4_" + type;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             Dimensions d = Dims(type);
@@ -565,6 +663,42 @@ namespace GemeoDigital
                              new Vector3(0.13f, 0.12f, 0.03f),
                              new Color(0.98f, 0.62f, 0.12f)); // seta
                 }
+                bool boxyLights = type == CarType.Van ||
+                                  type == CarType.Bus ||
+                                  type == CarType.SchoolBus;
+                if (boxyLights)
+                {
+                    // Luzes de posição do teto (âmbar na frente,
+                    // vermelhas atrás) + faixa de luz do salão, que
+                    // acende à noite e mostra o interior do ônibus
+                    foreach (float mx in new[] { -0.55f, 0f, 0.55f })
+                        b.AddBox(new Vector3(mx, d.RoofY - 0.06f,
+                                             halfL + 0.02f),
+                                 new Vector3(0.16f, 0.07f, 0.03f),
+                                 new Color(1.0f, 0.62f, 0.12f));
+                    foreach (float mx in new[] { -0.75f, 0.75f })
+                        b.AddBox(new Vector3(mx, d.RoofY - 0.06f,
+                                             -halfL - 0.02f),
+                                 new Vector3(0.16f, 0.07f, 0.03f),
+                                 new Color(0.90f, 0.12f, 0.10f));
+                    b.AddBox(new Vector3(0, d.RoofY - 0.20f, d.CabinZ),
+                             new Vector3(0.20f, 0.035f,
+                                         d.CabinLength * 0.78f),
+                             new Color(1.0f, 0.92f, 0.76f));
+                    // Luz do degrau da porta (direita)
+                    if (type != CarType.Van)
+                        b.AddBox(new Vector3(halfW - 0.05f, 0.62f,
+                                             halfL - 1.05f),
+                                 new Vector3(0.10f, 0.05f, 0.30f),
+                                 new Color(1.0f, 0.90f, 0.70f));
+                }
+                else
+                {
+                    // Luz da placa traseira
+                    b.AddBox(new Vector3(0, 0.68f, -halfL - 0.03f),
+                             new Vector3(0.30f, 0.04f, 0.02f),
+                             new Color(1.0f, 0.95f, 0.85f));
+                }
             }
             Mesh mesh = b.Finish()[0];
             MeshCache[key] = mesh;
@@ -594,7 +728,7 @@ namespace GemeoDigital
 
         private static Mesh GetSchoolDoorMesh()
         {
-            const string key = "school_door";
+            const string key = "school_door4";
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             // Coordenadas locais do pivô (dobradiça na frente, lado
@@ -625,7 +759,7 @@ namespace GemeoDigital
         /// junto ao encontro das folhas.</summary>
         private static Mesh GetUrbanDoorLeafMesh(Color paint, bool frontLeaf)
         {
-            string key = "urban_door_" + paint + "_" + frontLeaf;
+            string key = "urban_door4_" + paint + "_" + frontLeaf;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             float dir = frontLeaf ? -1f : 1f; // para onde a folha se estende
@@ -662,6 +796,129 @@ namespace GemeoDigital
             return mesh;
         }
 
+        // ---------------- texturas procedurais (v0.7) ----------------
+        // Geradas em código na primeira vez que um veículo nasce:
+        // peso gráfico de verdade (memória de GPU + detalhe), sem
+        // nenhum asset externo e sem encher o APK de arquivo inútil.
+
+        /// <summary>Ruído de valor suave (bilinear na grade), para
+        /// variação larga sem blocos quadrados.</summary>
+        private static float SmoothNoise(float x, float y, int seed)
+        {
+            int ix = Mathf.FloorToInt(x), iy = Mathf.FloorToInt(y);
+            float tx = x - ix, ty = y - iy;
+            tx = tx * tx * (3f - 2f * tx);
+            ty = ty * ty * (3f - 2f * ty);
+            float a = HashNoise(ix, iy, seed);
+            float b = HashNoise(ix + 1, iy, seed);
+            float c = HashNoise(ix, iy + 1, seed);
+            float d = HashNoise(ix + 1, iy + 1, seed);
+            return Mathf.Lerp(Mathf.Lerp(a, b, tx),
+                              Mathf.Lerp(c, d, tx), ty);
+        }
+
+        private static float HashNoise(int x, int y, int seed)
+        {
+            int h = x * 374761393 + y * 668265263 + seed * 974634211;
+            h = (h ^ (h >> 13)) * 1274126177;
+            return ((h ^ (h >> 16)) & 1023) / 1023f;
+        }
+
+        /// <summary>Flake metálico da pintura: base quase branca
+        /// (multiplica a cor do vértice) com pontinhos que cintilam
+        /// e variação larga bem leve.</summary>
+        private static Texture2D MakePaintFlakeTexture()
+        {
+            const int size = 1024;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float broad = SmoothNoise(x / 24f, y / 24f, 11) * 0.03f;
+                    float flake = HashNoise(x, y, 23);
+                    float sparkle = flake > 0.985f ? 0.16f
+                                  : flake > 0.94f ? 0.06f : 0f;
+                    float v = 0.965f + broad + sparkle;
+                    pixels[y * size + x] = new Color(v, v, v, 1f);
+                }
+            tex.SetPixels(pixels);
+            tex.Apply(true, true);
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.anisoLevel = 8;
+            return tex;
+        }
+
+        /// <summary>Roughness do verniz: base baixa (brilho alto)
+        /// com ondulação fina de casca-de-laranja e flake.</summary>
+        private static Texture2D MakePaintRoughTexture()
+        {
+            const int size = 1024;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32,
+                                    true, true);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float peel = SmoothNoise(x / 5f, y / 5f, 37);
+                    float flake = HashNoise(x, y, 41);
+                    float rough = 0.10f + peel * 0.13f +
+                                  (flake > 0.97f ? 0.10f : 0f);
+                    pixels[y * size + x] =
+                        new Color(rough, rough, rough, 1f);
+                }
+            tex.SetPixels(pixels);
+            tex.Apply(true, true);
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.anisoLevel = 8;
+            return tex;
+        }
+
+        /// <summary>Filetes prismáticos da lente do farol.</summary>
+        private static Texture2D MakeLensTexture()
+        {
+            const int size = 512;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float rib = 0.82f + 0.18f *
+                        Mathf.Abs(Mathf.Sin(x * 0.55f));
+                    float ring = 0.90f + 0.10f *
+                        Mathf.Abs(Mathf.Sin(y * 0.22f));
+                    float v = rib * ring;
+                    pixels[y * size + x] = new Color(v, v, v, 1f);
+                }
+            tex.SetPixels(pixels);
+            tex.Apply(true, true);
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.anisoLevel = 4;
+            return tex;
+        }
+
+        /// <summary>Vidro com sujeira leve e escorridos verticais
+        /// quase invisíveis (multiplica cor/alpha no CarGlass).</summary>
+        private static Texture2D MakeGlassStreakTexture()
+        {
+            const int size = 512;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float streak = HashNoise(x / 2, 0, 53);
+                    float dirt = SmoothNoise(x / 18f, y / 18f, 61) * 0.05f;
+                    float v = 0.94f + streak * 0.05f - dirt;
+                    pixels[y * size + x] = new Color(v, v, v, 1f);
+                }
+            tex.SetPixels(pixels);
+            tex.Apply(true, true);
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.anisoLevel = 4;
+            return tex;
+        }
+
         // ---------------- carroceria + interior ----------------
 
         private static int SeedOf(Color paint, CarType type)
@@ -673,7 +930,7 @@ namespace GemeoDigital
         private static Mesh GetBodyMesh(CarType type, Color paint, bool streetView,
                                         bool withDriver, bool urban = false)
         {
-            string key = "body3_" + type + "_" + paint + "_" + streetView +
+            string key = "body4_" + type + "_" + paint + "_" + streetView +
                          "_" + withDriver + "_" + urban;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
@@ -737,7 +994,7 @@ namespace GemeoDigital
                         new Vector3(sx * (halfW - 0.045f), d.WheelRadius + 0.14f, wz),
                         new Vector3(0.085f, d.WheelRadius * 0.92f,
                                     d.WheelRadius * 1.28f),
-                        10, 6, paint);
+                        16, 10, paint);
                     b.AddBox(new Vector3(sx * (halfW - 0.10f), 0.20f,
                                          wz - sz * (d.WheelRadius + 0.10f)),
                              new Vector3(0.05f, 0.34f, 0.05f), DarkTrim);
@@ -986,8 +1243,212 @@ namespace GemeoDigital
                 }
             }
 
+            AddVehicleDetails(b, type, d, paint, urban);
             if (streetView)
                 AddStreetViewGear(b, d);
+        }
+
+        /// <summary>Detalhes finos v0.7 na mesma mesh em cache
+        /// (zero draw call novo): arcos de roda, lente/moldura de
+        /// farol, grade com moldura, entrada de ar do para-choque,
+        /// difusor, frisos de janela, molduras de borracha das
+        /// janelas do ônibus, faixa de proteção lateral, tampas de
+        /// bagageiro/combustível, porta de emergência traseira e
+        /// espelho convexo auxiliar. Sem marca nenhuma.</summary>
+        private static void AddVehicleDetails(MeshBuilder b, CarType type,
+                                              Dimensions d, Color paint,
+                                              bool urban)
+        {
+            float halfL = d.Length * 0.5f;
+            float halfW = d.Width * 0.5f;
+            bool boxy = type == CarType.Van || type == CarType.Bus ||
+                        type == CarType.SchoolBus;
+            bool school = type == CarType.SchoolBus;
+            Color paintDark = paint * 0.84f;
+
+            // Arco de roda (moldura escura ao redor do pneu)
+            foreach (float sx in new[] { -1f, 1f })
+                foreach (float sz in new[] { -1f, 1f })
+                {
+                    float wz = sz * d.WheelBase * 0.5f;
+                    float archR = d.WheelRadius * 1.24f;
+                    float ax = sx * (halfW + (boxy ? 0.012f : 0.030f));
+                    const int archSegs = 14;
+                    for (int i = 0; i < archSegs; i++)
+                    {
+                        float a0 = Mathf.PI * (0.06f + 0.88f * i / archSegs);
+                        float a1 = Mathf.PI * (0.06f + 0.88f * (i + 1) / archSegs);
+                        b.AddBeam(
+                            new Vector3(ax, d.WheelRadius + Mathf.Sin(a0) * archR,
+                                        wz + Mathf.Cos(a0) * archR),
+                            new Vector3(ax, d.WheelRadius + Mathf.Sin(a1) * archR,
+                                        wz + Mathf.Cos(a1) * archR),
+                            boxy ? 0.040f : 0.030f, DarkTrim, 5);
+                    }
+                    // Para-barro reforçado atrás da roda traseira
+                    if (sz < 0f)
+                        b.AddBox(new Vector3(sx * (halfW - 0.10f), 0.22f,
+                                             wz - d.WheelRadius - 0.16f),
+                                 new Vector3(0.06f, 0.42f, 0.05f), DarkTrim);
+                }
+
+            // Moldura cromada da grade + entrada de ar inferior
+            float grilleY = boxy ? d.BeltY - 0.28f : d.BeltY - 0.22f;
+            b.AddBox(new Vector3(0, grilleY, halfL + 0.001f),
+                     new Vector3(d.Width * 0.475f, 0.235f, 0.018f), Chrome);
+            b.AddBox(new Vector3(0, 0.335f, halfL + 0.012f),
+                     new Vector3(d.Width * 0.60f, 0.155f, 0.035f), DarkTrim);
+            for (int i = 0; i < 2; i++)
+                b.AddBox(new Vector3(0, 0.305f + i * 0.06f, halfL + 0.032f),
+                         new Vector3(d.Width * 0.56f, 0.016f, 0.010f),
+                         new Color(0.30f, 0.31f, 0.33f));
+
+            // Farol: anel cromado ao redor de cada projetor +
+            // sobrancelha clara (lente de verdade, não adesivo)
+            foreach (float sx in new[] { -1f, 1f })
+            {
+                b.AddDisc(new Vector3(sx * halfW * 0.60f, d.BeltY - 0.20f,
+                                      halfL + 0.034f),
+                          Vector3.right, Vector3.down, 0.078f, 14, Chrome);
+                b.AddDisc(new Vector3(sx * halfW * 0.78f, d.BeltY - 0.20f,
+                                      halfL + 0.034f),
+                          Vector3.right, Vector3.down, 0.062f, 12, Chrome);
+                b.AddBox(new Vector3(sx * halfW * 0.68f, d.BeltY - 0.105f,
+                                     halfL + 0.028f),
+                         new Vector3(d.Width * 0.26f, 0.028f, 0.016f),
+                         new Color(0.88f, 0.94f, 1.0f));
+                // Lanterna traseira segmentada (filete cromado)
+                b.AddBox(new Vector3(sx * halfW * 0.68f, d.BeltY - 0.16f,
+                                     -halfL - 0.038f),
+                         new Vector3(d.Width * 0.25f, 0.022f, 0.010f), Chrome);
+            }
+            // Moldura das placas (frente e trás)
+            b.AddBox(new Vector3(0, 0.47f, halfL + 0.078f),
+                     new Vector3(0.48f, 0.175f, 0.010f), DarkTrim);
+            b.AddBox(new Vector3(0, school || type == CarType.Bus ? 0.72f : 0.56f,
+                                 -halfL - 0.078f),
+                     new Vector3(0.48f, 0.175f, 0.010f), DarkTrim);
+
+            // Difusor traseiro com aletas + abafador aparente
+            b.AddBox(new Vector3(0, 0.215f, -halfL - 0.012f),
+                     new Vector3(d.Width * 0.68f, 0.135f, 0.045f), DarkTrim);
+            for (int i = 0; i < 4; i++)
+                b.AddBox(new Vector3(-d.Width * 0.24f + i * d.Width * 0.16f,
+                                     0.20f, -halfL - 0.038f),
+                         new Vector3(0.025f, 0.11f, 0.03f),
+                         new Color(0.22f, 0.22f, 0.24f));
+            b.AddBeam(new Vector3(halfW * 0.55f, 0.24f, -halfL + 0.42f),
+                      new Vector3(halfW * 0.55f, 0.24f, -halfL + 0.16f),
+                      0.085f, new Color(0.45f, 0.46f, 0.48f), 9);
+
+            if (!boxy)
+            {
+                float roofFrontZ = d.CabinZ + d.CabinLength * 0.30f;
+                float roofRearZ = type == CarType.Pickup
+                    ? d.CabinZ - d.CabinLength * 0.44f
+                    : d.CabinZ - d.CabinLength * 0.34f;
+                foreach (float sx in new[] { -1f, 1f })
+                {
+                    // Friso cromado superior das janelas + calha do teto
+                    b.AddBeam(new Vector3(sx * halfW * 0.835f, d.RoofY - 0.055f,
+                                          roofFrontZ + 0.05f),
+                              new Vector3(sx * halfW * 0.835f, d.RoofY - 0.055f,
+                                          roofRearZ - 0.05f),
+                              0.016f, Chrome, 5);
+                    // Seta no retrovisor + rebaixo da maçaneta
+                    Vector3 mirrorPos = new Vector3(
+                        sx * (halfW * 0.90f + 0.17f), d.BeltY + 0.19f,
+                        d.CabinZ + d.CabinLength * 0.42f);
+                    b.AddBox(mirrorPos + new Vector3(sx * 0.058f, -0.01f, 0.02f),
+                             new Vector3(0.014f, 0.035f, 0.15f), Amber);
+                    b.AddBox(new Vector3(sx * (halfW + 0.001f), d.BeltY - 0.15f,
+                                         d.CabinZ + d.CabinLength * 0.16f),
+                             new Vector3(0.012f, 0.065f, 0.25f), paintDark);
+                }
+                // Faixa preta (frit) no topo do para-brisa e do vigia
+                b.AddBeam(new Vector3(-halfW * 0.78f, d.RoofY - 0.085f,
+                                      roofFrontZ),
+                          new Vector3(halfW * 0.78f, d.RoofY - 0.085f,
+                                      roofFrontZ),
+                          0.038f, DarkTrim, 6);
+                b.AddBeam(new Vector3(-halfW * 0.76f, d.RoofY - 0.085f,
+                                      roofRearZ),
+                          new Vector3(halfW * 0.76f, d.RoofY - 0.085f,
+                                      roofRearZ),
+                          0.038f, DarkTrim, 6);
+                return;
+            }
+
+            // ---- van / ônibus: molduras e painéis de verdade ----
+            float windowBottom = d.BeltY + (type == CarType.Van ? 0.18f : 0.50f);
+            float windowTop = d.RoofY - (type == CarType.Van ? 0.20f : 0.32f);
+            float glassY = (windowBottom + windowTop) * 0.5f;
+            float glassH = windowTop - windowBottom;
+            int windows = type == CarType.Van ? 4 : 7;
+            float winSpan = d.CabinLength * 0.92f;
+            float winStep = winSpan / windows;
+            foreach (float sx in new[] { -1f, 1f })
+            {
+                // Borracha ao redor de cada janela lateral
+                for (int i = 0; i < windows; i++)
+                {
+                    float z = d.CabinZ - winSpan * 0.5f + (i + 0.5f) * winStep;
+                    if (school && sx > 0 && z > halfL - 1.95f) continue;
+                    if (urban && sx > 0 && z > 3.55f) continue;
+                    b.AddBox(new Vector3(sx * (halfW - 0.004f), glassY, z),
+                             new Vector3(0.030f, glassH + 0.075f,
+                                         winStep - 0.085f), DarkTrim);
+                    // Linha da janela basculante/deslizante
+                    b.AddBox(new Vector3(sx * (halfW + 0.012f),
+                                         glassY + glassH * 0.22f, z),
+                             new Vector3(0.010f, 0.022f, winStep - 0.18f),
+                             DarkTrim);
+                }
+                // Faixa de proteção lateral + emendas dos painéis
+                b.AddBox(new Vector3(sx * (halfW + 0.006f),
+                                     windowBottom - 0.14f, d.CabinZ),
+                         new Vector3(0.018f, 0.075f, d.CabinLength * 0.97f),
+                         DarkTrim);
+                for (int i = 0; i < 7; i++)
+                {
+                    float z = -halfL + 0.9f + i * (d.Length - 1.8f) / 6f;
+                    b.AddBox(new Vector3(sx * (halfW + 0.004f), 0.78f, z),
+                             new Vector3(0.012f, 0.85f, 0.022f), paintDark);
+                }
+                // Espelho convexo auxiliar abaixo do principal
+                Vector3 auxPos = new Vector3(sx * (halfW + 0.20f),
+                                             d.RoofY - 0.95f, halfL - 0.15f);
+                b.AddBeam(new Vector3(sx * halfW * 0.96f, d.RoofY - 0.62f,
+                                      halfL - 0.25f),
+                          auxPos, 0.018f, DarkTrim, 5);
+                b.AddBox(auxPos, new Vector3(0.07f, 0.24f, 0.16f), DarkTrim);
+                b.AddBox(auxPos + new Vector3(sx * 0.015f, 0f, -0.085f),
+                         new Vector3(0.055f, 0.20f, 0.016f),
+                         new Color(0.65f, 0.78f, 0.88f));
+            }
+            // Tampa do combustível (direita) + bagageiro (esquerda)
+            b.AddDisc(new Vector3(halfW + 0.008f, 0.95f, -halfL + 1.55f),
+                      Vector3.forward, Vector3.up, 0.11f, 12, paintDark);
+            if (type != CarType.Van)
+            {
+                float bagZ = -1.4f, bagLen = 2.3f, bagY = 0.72f;
+                foreach (float dy in new[] { -0.34f, 0.34f })
+                    b.AddBox(new Vector3(-halfW - 0.006f, bagY + dy, bagZ),
+                             new Vector3(0.014f, 0.030f, bagLen), paintDark);
+                foreach (float dz in new[] { -bagLen * 0.5f, bagLen * 0.5f })
+                    b.AddBox(new Vector3(-halfW - 0.006f, bagY, bagZ + dz),
+                             new Vector3(0.014f, 0.68f, 0.030f), paintDark);
+                b.AddBox(new Vector3(-halfW - 0.014f, bagY + 0.22f, bagZ),
+                         new Vector3(0.020f, 0.05f, 0.22f), Chrome);
+                // Porta de emergência traseira (moldura + maçaneta)
+                foreach (float dx in new[] { -0.42f, 0.42f })
+                    b.AddBox(new Vector3(dx, 1.55f, -halfL - 0.008f),
+                             new Vector3(0.035f, 1.55f, 0.016f), paintDark);
+                b.AddBox(new Vector3(0, 2.32f, -halfL - 0.008f),
+                         new Vector3(0.88f, 0.035f, 0.016f), paintDark);
+                b.AddBox(new Vector3(0.30f, 1.45f, -halfL - 0.022f),
+                         new Vector3(0.20f, 0.045f, 0.025f), Chrome);
+            }
         }
 
         /// <summary>Cor da faixa lateral do urbano: azul em pintura
@@ -1262,7 +1723,7 @@ namespace GemeoDigital
                             new Vector3(x, hipY + 0.44f * scale, seatZ + 0.03f),
                             new Vector2(0.44f, 0.24f), shirt);
             Vector3 head = new Vector3(x, hipY + 0.60f * scale, seatZ + 0.05f);
-            b.AddSphere(head, 0.125f, 10, 7, skin);
+            b.AddSphere(head, 0.125f, 16, 11, skin);
             b.AddSphereScaled(head + new Vector3(0, 0.045f, -0.025f),
                               new Vector3(0.13f, 0.10f, 0.13f), 10, 6, hair);
             foreach (float sx in new[] { -1f, 1f })
@@ -1474,6 +1935,38 @@ namespace GemeoDigital
             b.AddBox(new Vector3(-0.65f, floorY + 0.99f, firstRowZ - 0.20f),
                      new Vector3(0.95f, 0.80f, 0.04f), rail);
 
+            // Validador de cartão junto à porta + tela acesa
+            b.AddBox(new Vector3(0.78f, 1.18f, 3.66f),
+                     new Vector3(0.20f, 0.34f, 0.12f),
+                     new Color(0.16f, 0.18f, 0.22f));
+            b.AddBox(new Vector3(0.78f, 1.28f, 3.59f),
+                     new Vector3(0.14f, 0.12f, 0.02f),
+                     new Color(0.25f, 0.75f, 0.85f));
+            b.AddDisc(new Vector3(0.78f, 1.08f, 3.59f),
+                      Vector3.right, Vector3.up, 0.045f, 10,
+                      new Color(0.30f, 0.85f, 0.40f));
+            // Painel do motorista: mostradores + tela central
+            foreach (float gx in new[] { -0.82f, -0.58f })
+                b.AddDisc(new Vector3(gx, 1.38f, 4.62f),
+                          Vector3.right, Vector3.up, 0.085f, 12,
+                          new Color(0.75f, 0.82f, 0.88f));
+            b.AddBox(new Vector3(-0.12f, 1.36f, 4.64f),
+                     new Vector3(0.30f, 0.20f, 0.03f),
+                     new Color(0.12f, 0.30f, 0.45f));
+            // Faixa do corredor com bordas amarelas + placa de
+            // assento preferencial sobre a primeira fileira
+            b.AddBox(new Vector3(0, floorY + 0.045f, -0.4f),
+                     new Vector3(0.52f, 0.02f, 7.6f),
+                     new Color(0.13f, 0.13f, 0.15f));
+            foreach (float sx in new[] { -1f, 1f })
+                b.AddBox(new Vector3(sx * 0.28f, floorY + 0.058f, -0.4f),
+                         new Vector3(0.045f, 0.012f, 7.6f), rail);
+            b.AddBox(new Vector3(-0.65f, 2.38f, firstRowZ + 0.30f),
+                     new Vector3(0.62f, 0.20f, 0.03f), rail);
+            b.AddBox(new Vector3(-0.65f, 2.38f, firstRowZ + 0.28f),
+                     new Vector3(0.50f, 0.10f, 0.035f),
+                     new Color(0.10f, 0.35f, 0.75f));
+
             // Passageiros sentados (só no ônibus em movimento)
             if (!withDriver) return;
             int passengers = 3 + Mathf.Abs(seed) % 4; // 3 a 6
@@ -1529,7 +2022,7 @@ namespace GemeoDigital
             Color paintDark = paint * 0.82f;
 
             b.AddSphereScaled(new Vector3(0, d.WheelRadius + 0.16f, frontZ - 0.02f),
-                              new Vector3(0.085f, 0.16f, 0.40f), 10, 6, paint);
+                              new Vector3(0.085f, 0.16f, 0.40f), 16, 10, paint);
             b.AddSphereScaled(new Vector3(0, d.WheelRadius + 0.20f, rearZ - 0.10f),
                               new Vector3(0.09f, 0.17f, 0.42f), 10, 6, paintDark);
             Vector3 headTube = new Vector3(0, 1.02f, frontZ - 0.34f);
@@ -1662,7 +2155,7 @@ namespace GemeoDigital
 
         private static Mesh GetGlassMesh(CarType type, bool urban = false)
         {
-            string key = "glass3_" + type + "_" + urban;
+            string key = "glass4_" + type + "_" + urban;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             Dimensions d = Dims(type);
@@ -1695,6 +2188,20 @@ namespace GemeoDigital
                                         Vector3.up, Vector3.up, Vector3.up,
                                         Vector2.zero, Vector2.zero,
                                         Vector2.zero);
+                    // Miolo mais escuro sob a carroceria (oclusão)
+                    Vector3 q0 = new Vector3(Mathf.Cos(a0) * rx * 0.80f,
+                                             0.028f,
+                                             Mathf.Sin(a0) * rz * 0.86f);
+                    Vector3 q1 = new Vector3(Mathf.Cos(a1) * rx * 0.80f,
+                                             0.028f,
+                                             Mathf.Sin(a1) * rz * 0.86f);
+                    var innerColor = new Color(0.02f, 0.02f, 0.03f, 0.40f);
+                    var innerRim = new Color(0.02f, 0.02f, 0.03f, 0.10f);
+                    b.AddTriangleShaded(new Vector3(0f, 0.028f, 0f),
+                                        q1, q0, innerColor, innerRim,
+                                        innerRim, Vector3.up, Vector3.up,
+                                        Vector3.up, Vector2.zero,
+                                        Vector2.zero, Vector2.zero);
                 }
             }
 
@@ -1717,6 +2224,15 @@ namespace GemeoDigital
                           new Vector3(halfW * 0.78f, yTop, roofFrontZ),
                           new Vector3(-halfW * 0.78f, yTop, roofFrontZ),
                           GlassColor, Vector3.forward);
+                // Faixa degradê no topo do para-brisa (insulfilm)
+                float bandY = Mathf.Lerp(yBot, yTop, 0.78f);
+                float bandZ = Mathf.Lerp(frontZ, roofFrontZ, 0.78f);
+                var bandColor = new Color(0.05f, 0.10f, 0.17f, 0.80f);
+                b.AddQuad(new Vector3(-halfW * 0.795f, bandY, bandZ + 0.006f),
+                          new Vector3(halfW * 0.795f, bandY, bandZ + 0.006f),
+                          new Vector3(halfW * 0.78f, yTop, roofFrontZ + 0.006f),
+                          new Vector3(-halfW * 0.78f, yTop, roofFrontZ + 0.006f),
+                          bandColor, Vector3.forward);
                 b.AddQuad(new Vector3(halfW * 0.84f, yBot, rearZ),
                           new Vector3(-halfW * 0.84f, yBot, rearZ),
                           new Vector3(-halfW * 0.76f, yTop, roofRearZ),
@@ -1790,13 +2306,13 @@ namespace GemeoDigital
 
         private static Mesh GetWheelMesh(float radius, float width)
         {
-            string key = "wheel3_" + radius.ToString("F2") + "_" +
+            string key = "wheel4_" + radius.ToString("F2") + "_" +
                          width.ToString("F2");
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
 
             var b = new MeshBuilder();
-            const int segments = 20;
+            const int segments = 36;
             for (int i = 0; i < segments; i++)
             {
                 float a0 = i * Mathf.PI * 2f / segments;
@@ -1825,7 +2341,7 @@ namespace GemeoDigital
             {
                 float x = sx * (width / 2f + 0.004f);
                 b.AddDisc(new Vector3(x - sx * 0.012f, 0, 0),
-                          Vector3.forward, Vector3.up, radius * 0.42f, 14,
+                          Vector3.forward, Vector3.up, radius * 0.42f, 24,
                           new Color(0.55f, 0.56f, 0.58f));
                 Vector3 center = new Vector3(x, 0, 0);
                 for (int s = 0; s < 5; s++)
@@ -1845,7 +2361,7 @@ namespace GemeoDigital
                                           Mathf.Sin(a1) * radius * 0.58f),
                               radius * 0.055f, Hubcap, 5);
                 }
-                b.AddSphere(center, radius * 0.17f, 10, 6, Hubcap * 0.92f);
+                b.AddSphere(center, radius * 0.17f, 16, 10, Hubcap * 0.92f);
                 for (int s = 0; s < 4; s++)
                 {
                     float a = s * Mathf.PI * 0.5f + 0.4f;
@@ -1854,7 +2370,46 @@ namespace GemeoDigital
                                             Mathf.Sin(a) * radius * 0.11f),
                                 radius * 0.045f, 6, 4, DarkTrim);
                 }
+                // Anel da parede lateral do pneu + tampa central
+                // cromada + bico de válvula
+                for (int i = 0; i < segments; i++)
+                {
+                    float a0 = i * Mathf.PI * 2f / segments;
+                    float a1 = (i + 1) * Mathf.PI * 2f / segments;
+                    b.AddBeam(new Vector3(x, Mathf.Cos(a0) * radius * 0.80f,
+                                          Mathf.Sin(a0) * radius * 0.80f),
+                              new Vector3(x, Mathf.Cos(a1) * radius * 0.80f,
+                                          Mathf.Sin(a1) * radius * 0.80f),
+                              radius * 0.035f, Tire * 1.55f, 5);
+                }
+                b.AddDisc(new Vector3(x + sx * 0.016f, 0, 0),
+                          Vector3.forward, Vector3.up, radius * 0.10f, 12,
+                          Chrome);
+                b.AddBeam(new Vector3(x, radius * 0.60f, 0),
+                          new Vector3(x + sx * 0.03f, radius * 0.66f, 0),
+                          radius * 0.025f, DarkTrim, 5);
             }
+            // Sulcos circunferenciais da banda de rodagem + pinça
+            // de freio vermelha atrás dos raios
+            foreach (float gx in new[] { -0.24f, 0f, 0.24f })
+                for (int i = 0; i < segments; i++)
+                {
+                    float a0 = i * Mathf.PI * 2f / segments;
+                    float a1 = (i + 1) * Mathf.PI * 2f / segments;
+                    b.AddBeam(new Vector3(gx * width,
+                                          Mathf.Cos(a0) * radius * 0.995f,
+                                          Mathf.Sin(a0) * radius * 0.995f),
+                              new Vector3(gx * width,
+                                          Mathf.Cos(a1) * radius * 0.995f,
+                                          Mathf.Sin(a1) * radius * 0.995f),
+                              radius * 0.028f, Tire * 0.55f, 5);
+                }
+            foreach (float sx in new[] { -1f, 1f })
+                b.AddBox(new Vector3(sx * width * 0.30f, radius * 0.30f,
+                                     -radius * 0.34f),
+                         new Vector3(width * 0.34f, radius * 0.30f,
+                                     radius * 0.20f),
+                         new Color(0.72f, 0.10f, 0.09f));
             Mesh mesh = b.Finish()[0];
             MeshCache[key] = mesh;
             return mesh;

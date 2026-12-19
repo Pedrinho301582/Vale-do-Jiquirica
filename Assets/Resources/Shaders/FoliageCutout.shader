@@ -33,11 +33,15 @@ Shader "GemeoDigital/FoliageCutout"
         float _GemeoExposure;
         float _GemeoSaturation;
         float _GemeoNightFactor;
+        float _GemeoWarm;
+        float3 _GemeoSunDir;
+        float4 _GemeoSunColor;
 
         struct Input
         {
             float2 uv_MainTex;
             float4 color : COLOR;
+            float3 viewDir;
         };
 
         void GemeoFinalColor(Input IN, SurfaceOutputStandard o,
@@ -46,6 +50,9 @@ Shader "GemeoDigital/FoliageCutout"
             float exposure = _GemeoExposure > 0.01
                 ? _GemeoExposure : 1.05;
             half3 c = color.rgb * (half)exposure;
+            half warm = (half)saturate(_GemeoWarm);
+            c *= half3(1.0 + warm * 0.07, 1.0 + warm * 0.015,
+                       1.0 - warm * 0.08);
             c = saturate((c * (2.51 * c + 0.03)) /
                          (c * (2.43 * c + 0.59) + 0.14));
             half saturation = _GemeoSaturation > 0.01
@@ -62,9 +69,15 @@ Shader "GemeoDigital/FoliageCutout"
             o.Alpha = tex.a;
             o.Smoothness = _Glossiness;
             o.Metallic = 0;
-            // Translucencia fingida, so de dia.
-            o.Emission = o.Albedo * half3(0.10, 0.14, 0.04)
-                       * (1.0 - saturate(_GemeoNightFactor));
+            // Translucencia fingida, so de dia: base constante +
+            // contraluz de verdade (olhando p/ o sol, a folha
+            // acende verde-dourada, como capim no fim de tarde).
+            half day = 1.0 - saturate(_GemeoNightFactor);
+            half backlit = pow(saturate(dot(
+                -normalize(IN.viewDir), normalize(_GemeoSunDir))), 4.0);
+            o.Emission = o.Albedo * half3(0.10, 0.14, 0.04) * day
+                       + o.Albedo * _GemeoSunColor.rgb *
+                         backlit * 0.30 * day;
         }
         ENDCG
     }
