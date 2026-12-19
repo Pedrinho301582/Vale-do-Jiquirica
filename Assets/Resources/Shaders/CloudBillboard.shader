@@ -35,6 +35,7 @@ Shader "GemeoDigital/CloudBillboard"
             float _GemeoExposure;
             float _GemeoSaturation;
             float _GemeoWarm;
+            float _GemeoMidday;    // 0 bordas do dia, 1 meio-dia (global)
             float3 _GemeoSunDir;   // direcao PARA o sol (global)
             float4 _GemeoSunColor; // cor/intensidade do sol (global)
 
@@ -92,13 +93,22 @@ Shader "GemeoDigital/CloudBillboard"
                 // sombra nela mesma), topo branco de sol; o alpha
                 // da textura vira densidade p/ o miolo ficar opaco
                 // e a borda macia.
-                half density = saturate(tex.a * 1.35);
-                half baseShade = lerp(0.58, 1.06,
-                                      smoothstep(0.05, 0.85, i.uv.y));
+                half midday = saturate((half)_GemeoMidday);
+                // Miolo mais opaco ao meio-dia (cumulo de foto).
+                half density = saturate(tex.a *
+                    lerp(1.35, 1.55, midday));
+                // Volume: base sombreada mais funda e topo mais
+                // branco ao meio-dia (contraste da foto); nas
+                // bordas do dia volta ao sombreamento suave.
+                half baseShade = lerp(
+                    lerp(0.58, 0.46, midday),
+                    lerp(1.06, 1.14, midday),
+                    smoothstep(0.05, 0.85, i.uv.y));
                 half3 cloudCol = tex.rgb * tint * baseShade;
                 cloudCol = lerp(cloudCol,
                                 cloudCol * half3(0.82, 0.88, 1.05),
-                                (1.0 - smoothstep(0.0, 0.45, i.uv.y)) * 0.55);
+                                (1.0 - smoothstep(0.0, 0.45, i.uv.y)) *
+                                lerp(0.55, 0.72, midday));
                 // Borda dourada/prateada perto do sol: olhando na
                 // direcao do sol a nuvem acende por tras.
                 float3 viewDir = normalize(i.worldPos -

@@ -24,6 +24,7 @@ Shader "GemeoDigital/SkyGradient"
         _SunDirection ("Direcao p/ o sol", Vector) = (0,0.6,-0.8,0)
         _StarAmount ("Estrelas (0 dia, 1 noite)", Range(0,1)) = 0
         _GoldenAmount ("Dourado (0 meio-dia, 1 entardecer)", Range(0,1)) = 0
+        _MiddayAmount ("Meio-dia forte (0 bordas, 1 miolo)", Range(0,1)) = 0
     }
     SubShader
     {
@@ -47,6 +48,7 @@ Shader "GemeoDigital/SkyGradient"
             float4 _SunDirection;
             float _StarAmount;
             float _GoldenAmount;
+            float _MiddayAmount;
             float _GemeoExposure;
             float _GemeoSaturation;
             float _GemeoWarm;
@@ -117,13 +119,20 @@ Shader "GemeoDigital/SkyGradient"
                 // Gradiente em 3 paradas: horizonte palido/quente,
                 // faixa intermediaria e zenite profundo (ceu de
                 // foto, nao degrade de dois pontos).
-                float upT = pow(saturate(h), 0.50);
+                // Ao meio-dia o azul profundo desce mais (foto):
+                // gradiente mais fechado, faixa clara do horizonte
+                // estreita em vez de veu palido subindo o ceu.
+                float upT = pow(saturate(h),
+                                lerp(0.50, 0.38, _MiddayAmount));
                 half3 midColor = lerp(_HorizonColor.rgb,
-                                      _ZenithColor.rgb, 0.55);
+                                      _ZenithColor.rgb,
+                                      (half)lerp(0.55, 0.68, _MiddayAmount));
                 half3 col = lerp(_HorizonColor.rgb, midColor,
-                                 (half)saturate(upT * 1.7));
+                                 (half)saturate(upT *
+                                     lerp(1.7, 2.1, _MiddayAmount)));
                 col = lerp(col, _ZenithColor.rgb,
-                           (half)smoothstep(0.35, 1.0, upT));
+                           (half)smoothstep(
+                               lerp(0.35, 0.22, _MiddayAmount), 1.0, upT));
                 float downT = pow(saturate(-h), 0.6);
                 col = lerp(col, _GroundColor.rgb, (half)downT);
 
@@ -139,16 +148,22 @@ Shader "GemeoDigital/SkyGradient"
                     horizonCore * sunAzimuth * _GoldenAmount * 0.16);
                 // Bruma fina colada no horizonte (profundidade):
                 // mistura um fio da cor do horizonte na base do ceu.
-                float haze = pow(1.0 - saturate(abs(h) * 3.2), 2.0);
-                col = lerp(col, _HorizonColor.rgb * 1.04, (half)(haze * 0.35));
+                float haze = pow(1.0 - saturate(abs(h) *
+                    lerp(3.2, 4.6, _MiddayAmount)), 2.0);
+                col = lerp(col, _HorizonColor.rgb *
+                    lerp(1.04, 0.99, _MiddayAmount),
+                    (half)(haze * lerp(0.35, 0.20, _MiddayAmount)));
 
                 // Espalhamento p/ frente (Mie barato): clarao ao
                 // redor do sol mesmo alto, halo e disco HDR.
-                float mie = pow(saturate(sunDot), 8.0) * 0.10
-                          + pow(saturate(sunDot), 64.0) * 0.38;
+                float mie = pow(saturate(sunDot), 8.0) *
+                                lerp(0.10, 0.055, _MiddayAmount)
+                          + pow(saturate(sunDot), 64.0) *
+                                lerp(0.38, 0.30, _MiddayAmount);
                 float halo = pow(saturate(sunDot), 220.0);
                 float disc = smoothstep(0.9993, 0.9997, sunDot);
-                col += _SunColor.rgb * (half)(mie + halo * 0.55 + disc);
+                col += _SunColor.rgb * (half)(mie +
+                    halo * lerp(0.55, 0.75, _MiddayAmount) + disc);
                 // Estrelas simples a noite (hash por celula de
                 // direcao), sumindo perto do horizonte.
                 if (_StarAmount > 0.01)
@@ -184,7 +199,8 @@ Shader "GemeoDigital/SkyGradient"
                         half3(1.05, 1.03, 1.0),
                         _SunColor.rgb * 0.22, (half)_GoldenAmount);
                     col = lerp(col, cirrusColor,
-                               (half)(cirrusMask * 0.38));
+                               (half)(cirrusMask * 0.38 *
+                                      (1.0 - _MiddayAmount * 0.55)));
                 }
 
                 col = GemeoGrade(col);

@@ -224,7 +224,7 @@ namespace GemeoDigital
             GUI.Label(new Rect(10f * s, Screen.height - 24f * s,
                                Screen.width - 20f * s, 20f * s),
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM • texturas ambientCG (CC0)  •  " +
-                      "Vale Simulador: O Centenário Mutuipense v0.6", _smallStyle);
+                      "Vale Simulador: O Centenário Mutuipense v0.8", _smallStyle);
         }
 
         private void DrawJoystick(Bootstrap boot)

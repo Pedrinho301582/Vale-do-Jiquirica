@@ -21,6 +21,18 @@ namespace GemeoDigital
     /// aparelho, sombras 4096 a 340 m, MSAA 4x, HDR, névoa longe.
     /// Ordem do João: "Não quero leve. Eu quero tudo como na vida
     /// real." O Leve continua só como opção nos Ajustes.
+    /// v0.8 (foto da Rua Moisés Lima, Mutuípe): meio-dia baiano de
+    /// verdade — zênite azul profundo saturado, horizonte azul claro
+    /// sem lavar, cúmulos brancos volumosos de base sombreada, sol
+    /// branco quente alto (sombra curta) e névoa azulada. Um fator
+    /// de meio-dia (elevação real do sol) mistura esse ramo só no
+    /// miolo do dia; manhã, entardecer dourado e noite ficam como
+    /// estavam. A hora real da Bahia continua mandando.
+    /// Clima (v0.8): céu limpo/nublado/chuva por blocos de 3 h do
+    /// relógio da Bahia (determinístico, transição suave), com
+    /// chuva de partículas, céu cinzento, névoa mais perto e
+    /// asfalto molhado reflexivo que seca aos poucos depois.
+    /// SetWeatherOverride permite alternar na mão (botão futuro).
     /// Luz: assinatura de fim de tarde dourado SEM abandonar a hora
     /// real da Bahia — o sol segue o relógio, mas a elevação visual
     /// é comprimida (sombras mais longas o dia todo), a cor do sol
@@ -71,6 +83,9 @@ namespace GemeoDigital
         public string BahiaDateText { get; private set; }
         /// <summary>madrugada/manhã/tarde/entardecer/noite (hora real).</summary>
         public string DayPeriodText { get; private set; }
+        /// <summary>céu limpo / nublado / chuva (clima atual).</summary>
+        public string WeatherText { get; private set; }
+        public bool IsRaining { get; private set; }
 
         /// <summary>Leve (padrão Android/Moto G60) / Normal / Alta.</summary>
         public QualityLevel Quality { get; private set; }
@@ -102,6 +117,15 @@ namespace GemeoDigital
         private float _probeTimer;
         private bool _cityLoadedOnce;
 
+        // Clima (v0.8): 0 limpo .. 1 fechado/chuva forte
+        private float _cloudiness;
+        private float _rainAmount;
+        private float _wetAmount;   // asfalto molhado (seca devagar)
+        private float _wetApplied = -1f;
+        private int _weatherOverride = -1; // -1 horário, 0/1/2 manual
+        private bool _weatherInit;
+        private ParticleSystem _rain;
+
         // Nuvens (cúmulos billboard)
         private readonly List<Transform> _clouds = new List<Transform>();
         private readonly List<float> _cloudSpeeds = new List<float>();
@@ -126,6 +150,7 @@ namespace GemeoDigital
             BahiaTimeText = "--:--";
             BahiaDateText = "";
             DayPeriodText = "";
+            WeatherText = "céu limpo";
             NearestPoiText = "";
             InfoLine = "";
             CityCenter = GeoMath.ToLocal(CityCatalog.Cities[0].Lat,
@@ -143,6 +168,7 @@ namespace GemeoDigital
             CreatePlayer();
             CreateSunAndSky();
             CreateClouds();
+            CreateRain();
             CreateReflectionProbe();
             CreateBaseGround();
 
@@ -156,6 +182,14 @@ namespace GemeoDigital
             gameObject.AddComponent<WaveHand>();    // botão de acenar (v0.6)
             gameObject.AddComponent<CityLife>();    // semáforos e pedestres (v0.6)
             ApplyQuality(false);
+        }
+
+        /// <summary>Clima manual: -1 = pelo horário da Bahia,
+        /// 0 = céu limpo, 1 = nublado, 2 = chuva. Para um botão
+        /// futuro nos Ajustes; a transição continua suave.</summary>
+        public void SetWeatherOverride(int mode)
+        {
+            _weatherOverride = Mathf.Clamp(mode, -1, 2);
         }
 
         /// <summary>Alterna Leve -> Normal -> Alta (botão no HUD),
@@ -379,6 +413,7 @@ namespace GemeoDigital
             // pela hora real logo em seguida).
             MaterialFactory.SetGrade(1.10f, 1.14f);
             Shader.SetGlobalFloat("_GemeoWarm", 0.45f);
+            Shader.SetGlobalFloat("_GemeoMidday", 0f);
             TuneSharedMaterials();
         }
 
@@ -467,14 +502,17 @@ namespace GemeoDigital
                 float width = cirrus
                     ? 1900f + (float)rng.NextDouble() * 1600f
                     : farLayer
-                        ? 700f + (float)rng.NextDouble() * 800f
-                        : 420f + (float)rng.NextDouble() * 620f;
+                        ? 760f + (float)rng.NextDouble() * 860f
+                        : 460f + (float)rng.NextDouble() * 700f;
 
                 var builder = new MeshBuilder();
+                // Cúmulo de meio-dia é quase opaco no miolo (foto):
+                // alpha alto; o sombreamento da base é do shader,
+                // então o tint por vértice fica perto do branco.
                 float alpha = cirrus
                     ? 0.16f + (float)rng.NextDouble() * 0.14f
-                    : 0.55f + (float)rng.NextDouble() * 0.42f;
-                float shade = 0.90f + (float)rng.NextDouble() * 0.12f;
+                    : 0.74f + (float)rng.NextDouble() * 0.26f;
+                float shade = 0.96f + (float)rng.NextDouble() * 0.08f;
                 float warm = (float)rng.NextDouble() * 0.05f;
                 Color tint = new Color(shade, shade - warm * 0.4f,
                                        shade - warm, alpha);
@@ -496,13 +534,30 @@ namespace GemeoDigital
                         tint, Vector3.back,
                         new Vector2(0.12f, 0.08f), new Vector2(0.88f, 0.08f),
                         new Vector2(0.88f, 0.96f), new Vector2(0.12f, 0.96f));
-                    // duas bolhas do topo, deslocadas (cúmulo fofo)
-                    for (int puff = 0; puff < 2; puff++)
+                    // lobos laterais baixos (ombros do cúmulo)
+                    foreach (float lobeSx in new[] { -1f, 1f })
+                    {
+                        float lobeX = lobeSx * (0.30f +
+                            (float)rng.NextDouble() * 0.10f);
+                        float lobeY = 0.10f +
+                            (float)rng.NextDouble() * 0.08f;
+                        builder.AddQuadUv(
+                            new Vector3(lobeX - 0.17f, lobeY - 0.15f, 0.03f),
+                            new Vector3(lobeX + 0.17f, lobeY - 0.15f, 0.03f),
+                            new Vector3(lobeX + 0.17f, lobeY + 0.15f, 0.03f),
+                            new Vector3(lobeX - 0.17f, lobeY + 0.15f, 0.03f),
+                            tint, Vector3.back,
+                            new Vector2(0.18f, 0.14f), new Vector2(0.82f, 0.14f),
+                            new Vector2(0.82f, 0.90f), new Vector2(0.18f, 0.90f));
+                    }
+                    // três bolhas do topo, deslocadas (cúmulo fofo e
+                    // alto, como o da foto do meio-dia)
+                    for (int puff = 0; puff < 3; puff++)
                     {
                         float puffX = ((float)rng.NextDouble() - 0.5f) * 0.42f;
-                        float puffY = 0.26f + puff * 0.13f +
+                        float puffY = 0.24f + puff * 0.12f +
                                       (float)rng.NextDouble() * 0.06f;
-                        float puffW = 0.21f - puff * 0.045f;
+                        float puffW = 0.23f - puff * 0.04f;
                         builder.AddQuadUv(
                             new Vector3(puffX - puffW, puffY - 0.16f, 0.04f + puff * 0.02f),
                             new Vector3(puffX + puffW, puffY - 0.16f, 0.04f + puff * 0.02f),
@@ -521,7 +576,9 @@ namespace GemeoDigital
                     Mathf.Cos(angle) * radius, height,
                     Mathf.Sin(angle) * radius);
                 float squash = cirrus ? 0.10f
-                    : 0.80f + (float)rng.NextDouble() * 0.28f;
+                    : farLayer
+                        ? 0.85f + (float)rng.NextDouble() * 0.25f
+                        : 0.95f + (float)rng.NextDouble() * 0.35f;
                 go.transform.localScale =
                     new Vector3(width, width * squash, 1f);
                 go.AddComponent<MeshFilter>().sharedMesh = builder.Finish()[0];
@@ -535,6 +592,53 @@ namespace GemeoDigital
                     ? 2.6f + (float)rng.NextDouble() * 2.4f
                     : 1.2f + (float)rng.NextDouble() * 2.2f);
             }
+        }
+
+        /// <summary>Chuva de partículas esticadas (v0.8): emissor
+        /// segue o jogador, gotas em espaço de mundo (não arrastam
+        /// junto ao dirigir), material com shader próprio em
+        /// Resources. Sem o shader, simplesmente não chove — o
+        /// jogo nunca quebra por causa do clima.</summary>
+        private void CreateRain()
+        {
+            Shader rainShader = Resources.Load<Shader>("Shaders/RainStreak");
+            if (rainShader == null)
+                rainShader = Shader.Find("GemeoDigital/RainStreak");
+            if (rainShader == null) return;
+            var rainGo = new GameObject("Chuva");
+            rainGo.transform.SetParent(transform, false);
+            _rain = rainGo.AddComponent<ParticleSystem>();
+            ParticleSystem.MainModule main = _rain.main;
+            main.loop = true;
+            main.startLifetime = 1.15f;
+            main.startSpeed = 0f;
+            main.startSize = 0.035f;
+            main.startColor = new Color(0.75f, 0.85f, 1.0f, 0.38f);
+            main.maxParticles = 4000;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.gravityModifier = 0f;
+            ParticleSystem.EmissionModule emission = _rain.emission;
+            emission.rateOverTime = 0f;
+            ParticleSystem.ShapeModule shape = _rain.shape;
+            shape.shapeType = ParticleSystemShapeType.Box;
+            shape.scale = new Vector3(70f, 1f, 70f);
+            ParticleSystem.VelocityOverLifetimeModule velocity =
+                _rain.velocityOverLifetime;
+            velocity.enabled = true;
+            velocity.space = ParticleSystemSimulationSpace.World;
+            velocity.x = -3f;   // vento de leste, igual às nuvens
+            velocity.y = -22f;
+            velocity.z = 0f;
+            ParticleSystemRenderer renderer =
+                rainGo.GetComponent<ParticleSystemRenderer>();
+            renderer.renderMode = ParticleSystemRenderMode.Stretch;
+            renderer.velocityScale = 0.12f;
+            renderer.lengthScale = 2.5f;
+            renderer.material = new Material(rainShader);
+            renderer.shadowCastingMode =
+                UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            _rain.Play();
         }
 
         private void UpdateClouds()
@@ -759,6 +863,9 @@ namespace GemeoDigital
         {
             UpdateSun();
             UpdateClouds();
+            if (_rain != null && Player != null)
+                _rain.transform.position = Player.transform.position +
+                                           Vector3.up * 26f;
             UpdateChristmasLights();
             // Reflexos acompanham o jogador: re-renderiza o probe
             // (fatiado por face) ao andar ~200 m, para o reflexo no
@@ -825,7 +932,18 @@ namespace GemeoDigital
             // hora de verdade, e à noite é noite.
             float dayFraction = Mathf.Clamp01((hour - 6f) / 12f);
             float realElevation = Mathf.Sin(dayFraction * Mathf.PI) * 72f;
-            float elevation = realElevation * 0.74f;
+            // Fator de meio-dia (v0.8): 0 de manhã cedo e do meio da
+            // tarde em diante, 1 no miolo do dia (~10h-14h). Só ele
+            // mistura o céu forte da foto; fora dele, nada muda —
+            // entardecer dourado e noite seguem idênticos.
+            float middayRaw = Mathf.Clamp01((realElevation - 40f) / 24f);
+            float midday = middayRaw * middayRaw *
+                           (3f - 2f * middayRaw);
+            // A compressão de elevação (sombra longa de foto) afrouxa
+            // ao meio-dia: sol alto de verdade e sombra curta embaixo
+            // da casa/carro, como na foto do meio-dia baiano.
+            float elevation = realElevation *
+                              Mathf.Lerp(0.74f, 0.93f, midday);
             float azimuth = Mathf.Lerp(95f, 265f, dayFraction);
             bool isDay = hour > 5.7f && hour < 18.4f;
             float sunAmount = isDay
@@ -839,7 +957,52 @@ namespace GemeoDigital
             float nightFactor = 1f - Mathf.Clamp01(sunAmount * 2.2f);
             // Calor do grade: base quente de dia + dourado nas
             // bordas. Os shaders usam _GemeoWarm no grade.
-            float warm = isDay ? 0.38f + 0.62f * golden : 0.05f;
+            // Calor do grade some ao meio-dia (o azul da foto não é
+            // lavado pelo quente); nas bordas do dia, como antes.
+            float warm = isDay
+                ? Mathf.Lerp(0.38f + 0.62f * golden, 0.10f, midday)
+                : 0.05f;
+
+            // Clima do bloco de 3 h (determinístico pelo relógio da
+            // Bahia) ou manual; transição suave de ~1 min.
+            float cloudTarget, rainTarget;
+            if (_weatherOverride >= 0)
+            {
+                cloudTarget = _weatherOverride == 0 ? 0f
+                            : _weatherOverride == 1 ? 0.85f : 1f;
+                rainTarget = _weatherOverride == 2 ? 1f : 0f;
+            }
+            else
+            {
+                float seed = now.Year * 1000f + now.DayOfYear * 8f +
+                             now.Hour / 3;
+                float roll = Mathf.Sin(seed * 12.9898f) * 43758.5453f;
+                roll -= Mathf.Floor(roll);
+                rainTarget = roll < 0.12f ? 1f : 0f;
+                cloudTarget = roll < 0.12f ? 1f
+                            : roll < 0.40f ? 0.85f : 0f;
+            }
+            if (!_weatherInit)
+            {
+                // Abre já no clima do bloco (sem rampa na entrada);
+                // a transição suave vale para as trocas seguintes.
+                _weatherInit = true;
+                _cloudiness = cloudTarget;
+                _rainAmount = rainTarget;
+                _wetAmount = rainTarget;
+            }
+            float weatherDt = Time.deltaTime;
+            _cloudiness = Mathf.MoveTowards(_cloudiness, cloudTarget,
+                                            weatherDt * 0.02f);
+            _rainAmount = Mathf.MoveTowards(_rainAmount, rainTarget,
+                                            weatherDt * 0.03f);
+            _wetAmount = _rainAmount > _wetAmount
+                ? Mathf.MoveTowards(_wetAmount, _rainAmount,
+                                    weatherDt * 0.05f)
+                : Mathf.MoveTowards(_wetAmount, 0f, weatherDt * 0.004f);
+            IsRaining = _rainAmount > 0.25f;
+            WeatherText = IsRaining ? "chuva"
+                        : _cloudiness > 0.5f ? "nublado" : "céu limpo";
 
             Quaternion sunRotation = Quaternion.Euler(
                 Mathf.Max(elevation, 3f), azimuth, 0f);
@@ -848,11 +1011,16 @@ namespace GemeoDigital
             // Grade de foto: exposição um pouco acima, saturação
             // viva de câmera de celular boa, calor pela hora.
             float exposure = Mathf.Lerp(
-                Mathf.Lerp(1.10f, 1.16f, golden), 0.95f, nightFactor);
+                Mathf.Lerp(Mathf.Lerp(1.10f, 1.16f, golden),
+                           1.13f, midday), 0.95f, nightFactor);
             float saturation = Mathf.Lerp(
-                Mathf.Lerp(1.15f, 1.22f, golden), 1.02f, nightFactor);
+                Mathf.Lerp(Mathf.Lerp(1.15f, 1.22f, golden),
+                           1.20f, midday), 1.02f, nightFactor);
+            exposure *= 1f - _cloudiness * 0.12f;
+            saturation *= 1f - _cloudiness * 0.35f;
             MaterialFactory.SetGrade(exposure, saturation);
             Shader.SetGlobalFloat("_GemeoWarm", warm);
+            Shader.SetGlobalFloat("_GemeoMidday", midday);
 
             if (_sun != null)
             {
@@ -867,22 +1035,44 @@ namespace GemeoDigital
                 // precisa de luz para desenhar).
                 _sun.intensity = isDay
                     ? Mathf.Lerp(0.55f, 2.45f, Mathf.Pow(sunAmount, 0.65f))
-                      * (1f + golden * 0.12f)
-                    : 0.14f;
-                _sun.color = isDay
-                    ? Color.Lerp(Srgb(1f, 0.52f, 0.26f),
-                                 Srgb(1f, 0.94f, 0.84f), 1f - golden)
-                    : Srgb(0.55f, 0.65f, 0.90f);
+                      * (1f + golden * 0.12f + midday * 0.14f)
+                      * (1f - _cloudiness * 0.55f - _rainAmount * 0.25f)
+                    : 0.20f;
+                float shadowBase = Quality == QualityLevel.Alta ? 0.96f
+                                 : Quality == QualityLevel.Leve ? 0.90f
+                                 : 0.94f;
+                _sun.shadowStrength = shadowBase *
+                                      (1f - _cloudiness * 0.60f);
+                Color sunDay = Color.Lerp(
+                    Color.Lerp(Srgb(1f, 0.52f, 0.26f),
+                               Srgb(1f, 0.94f, 0.84f), 1f - golden),
+                    Srgb(1f, 0.97f, 0.91f), midday); // branco quente
+                _sun.color = isDay ? sunDay : Srgb(0.55f, 0.65f, 0.90f);
             }
 
             // Céu: zênite azul profundo, horizonte pálido e quente
             // de dia; laranja no entardecer; azul-noite c/ estrelas.
             Color zenith = MixDayGoldenNight(
-                Srgb(0.15f, 0.37f, 0.83f), Srgb(0.17f, 0.32f, 0.65f),
+                Color.Lerp(Srgb(0.15f, 0.37f, 0.83f),
+                           Srgb(0.04f, 0.29f, 0.87f), midday),
+                Srgb(0.17f, 0.32f, 0.65f),
                 Srgb(0.015f, 0.03f, 0.08f), golden, nightFactor);
             Color horizon = MixDayGoldenNight(
-                Srgb(0.64f, 0.78f, 0.93f), Srgb(1.0f, 0.52f, 0.24f),
+                Color.Lerp(Srgb(0.64f, 0.78f, 0.93f),
+                           Srgb(0.42f, 0.67f, 0.96f), midday),
+                Srgb(1.0f, 0.52f, 0.24f),
                 Srgb(0.05f, 0.08f, 0.16f), golden, nightFactor);
+            if (_cloudiness > 0.01f)
+            {
+                Color grayZenith = MixDayGoldenNight(
+                    Srgb(0.42f, 0.50f, 0.62f), Srgb(0.38f, 0.42f, 0.58f),
+                    Srgb(0.03f, 0.04f, 0.07f), golden, nightFactor);
+                Color grayHorizon = MixDayGoldenNight(
+                    Srgb(0.66f, 0.71f, 0.78f), Srgb(0.72f, 0.55f, 0.48f),
+                    Srgb(0.06f, 0.07f, 0.11f), golden, nightFactor);
+                zenith = Color.Lerp(zenith, grayZenith, _cloudiness);
+                horizon = Color.Lerp(horizon, grayHorizon, _cloudiness);
+            }
             Color ground = MixDayGoldenNight(
                 Srgb(0.34f, 0.42f, 0.30f), Srgb(0.42f, 0.31f, 0.22f),
                 Srgb(0.02f, 0.03f, 0.03f), golden, nightFactor);
@@ -892,15 +1082,20 @@ namespace GemeoDigital
                 _skyboxMaterial.SetVector("_HorizonColor", Vec(horizon));
                 _skyboxMaterial.SetVector("_GroundColor", Vec(ground));
                 Color sunDisc = (isDay
-                    ? Color.Lerp(Srgb(1f, 0.40f, 0.15f),
-                                 Srgb(1f, 0.93f, 0.82f), 1f - golden)
-                    : Srgb(0.70f, 0.80f, 1.0f)) * (isDay ? 7f : 0.8f);
+                    ? Color.Lerp(
+                        Color.Lerp(Srgb(1f, 0.40f, 0.15f),
+                                   Srgb(1f, 0.93f, 0.82f), 1f - golden),
+                        Srgb(1f, 0.98f, 0.94f), midday)
+                    : Srgb(0.70f, 0.80f, 1.0f))
+                    * (isDay ? 7f + midday * 2f : 0.8f);
                 _skyboxMaterial.SetVector("_SunColor", Vec(sunDisc));
                 _skyboxMaterial.SetVector("_SunDirection",
                     new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
                 _skyboxMaterial.SetFloat("_StarAmount", nightFactor);
                 if (_skyboxMaterial.HasProperty("_GoldenAmount"))
                     _skyboxMaterial.SetFloat("_GoldenAmount", golden);
+                if (_skyboxMaterial.HasProperty("_MiddayAmount"))
+                    _skyboxMaterial.SetFloat("_MiddayAmount", midday);
             }
             else if (_skyboxMaterial != null)
             {
@@ -920,32 +1115,52 @@ namespace GemeoDigital
             // azul do céu, lateral recebe calor do horizonte, chão
             // devolve verde-marrom. Contraste de foto, não de névoa.
             RenderSettings.ambientSkyColor = MixDayGoldenNight(
-                Srgb(0.40f, 0.53f, 0.78f), Srgb(0.34f, 0.41f, 0.64f),
+                Color.Lerp(Srgb(0.40f, 0.53f, 0.78f),
+                           Srgb(0.34f, 0.52f, 0.86f), midday),
+                Srgb(0.34f, 0.41f, 0.64f),
                 Srgb(0.10f, 0.14f, 0.24f), golden, nightFactor);
             RenderSettings.ambientEquatorColor = MixDayGoldenNight(
-                Srgb(0.54f, 0.53f, 0.50f), Srgb(0.74f, 0.53f, 0.38f),
+                Color.Lerp(Srgb(0.54f, 0.53f, 0.50f),
+                           Srgb(0.50f, 0.56f, 0.62f), midday),
+                Srgb(0.74f, 0.53f, 0.38f),
                 Srgb(0.08f, 0.10f, 0.15f), golden, nightFactor);
             RenderSettings.ambientGroundColor = MixDayGoldenNight(
                 Srgb(0.36f, 0.41f, 0.28f), Srgb(0.42f, 0.32f, 0.23f),
                 Srgb(0.05f, 0.06f, 0.07f), golden, nightFactor);
-            RenderSettings.ambientIntensity = 0.94f;
+            RenderSettings.ambientIntensity =
+                0.94f + _cloudiness * 0.08f - _rainAmount * 0.05f;
 
             // Névoa = horizonte já graduado e aquecido, para o morro
             // longe sumir exatamente na cor do céu.
             Color fogBase = MixDayGoldenNight(
-                Srgb(0.66f, 0.79f, 0.93f), Srgb(0.99f, 0.62f, 0.40f),
+                Color.Lerp(Srgb(0.66f, 0.79f, 0.93f),
+                           Srgb(0.50f, 0.71f, 0.96f), midday),
+                Srgb(0.99f, 0.62f, 0.40f),
                 Srgb(0.04f, 0.06f, 0.11f), golden, nightFactor);
+            if (_cloudiness > 0.01f)
+                fogBase = Color.Lerp(fogBase,
+                    MixDayGoldenNight(Srgb(0.64f, 0.70f, 0.78f),
+                                      Srgb(0.70f, 0.55f, 0.48f),
+                                      Srgb(0.05f, 0.06f, 0.10f),
+                                      golden, nightFactor),
+                    _cloudiness);
             RenderSettings.fogColor =
                 GradeColor(fogBase, exposure, saturation, warm);
             RenderSettings.reflectionIntensity = Mathf.Lerp(
-                Mathf.Lerp(1.15f, 1.05f, golden), 0.4f, nightFactor);
+                Mathf.Lerp(Mathf.Lerp(1.15f, 1.05f, golden),
+                           1.25f, midday), 0.4f, nightFactor)
+                * (1f - _cloudiness * 0.30f);
 
             // Nuvens: brancas ao meio-dia, douradas/rosadas no pôr
             // do sol (sRGB aqui; SetCloudTint converte p/ linear).
             Color cloudTint = MixDayGoldenNight(
-                new Color(1.04f, 1.01f, 0.98f),
+                Color.Lerp(new Color(1.04f, 1.01f, 0.98f),
+                           new Color(1.12f, 1.11f, 1.08f), midday),
                 new Color(1.08f, 0.64f, 0.44f),
                 new Color(0.16f, 0.20f, 0.32f), golden, nightFactor);
+            if (_cloudiness > 0.01f)
+                cloudTint = Color.Lerp(cloudTint,
+                    new Color(0.60f, 0.64f, 0.70f), _cloudiness * 0.85f);
             cloudTint.a = 0.96f;
             MaterialFactory.SetCloudTint(cloudTint);
 
@@ -953,6 +1168,47 @@ namespace GemeoDigital
             MaterialFactory.SetNightFactor(nightFactor);
 
             // Sol global p/ shaders simples (fallback, nuvem, capim)
+            // Névoa fecha sob nuvem/chuva (escala sobre a base da
+            // qualidade, que o ApplyQuality definiu).
+            float fogScale = 1f - _cloudiness * 0.25f -
+                             _rainAmount * 0.45f;
+            bool leveFog = Quality == QualityLevel.Leve;
+            bool altaFog = Quality == QualityLevel.Alta;
+            RenderSettings.fogStartDistance =
+                (leveFog ? 650f : altaFog ? 1500f : 1100f) * fogScale;
+            RenderSettings.fogEndDistance =
+                (leveFog ? 3600f : altaFog ? 13000f : 7600f) * fogScale;
+
+            // Asfalto molhado reflexivo: verniz de água sobre a rua
+            // (reflexo do céu/farol), secando devagar depois da chuva.
+            if (Mathf.Abs(_wetAmount - _wetApplied) > 0.02f)
+            {
+                _wetApplied = _wetAmount;
+                float wet = _wetAmount;
+                SetMatFloat(MaterialFactory.Asphalt, "_Glossiness",
+                            Mathf.Lerp(1.55f, 2.10f, wet));
+                SetMatFloat(MaterialFactory.Asphalt, "_EnvBoost",
+                            Mathf.Lerp(0f, 0.90f, wet));
+                SetMatFloat(MaterialFactory.Asphalt, "_GrazingBoost",
+                            Mathf.Lerp(0.42f, 0.85f, wet));
+                SetMatFloat(MaterialFactory.Cobble, "_Glossiness",
+                            Mathf.Lerp(0.34f, 0.85f, wet));
+                SetMatFloat(MaterialFactory.Cobble, "_EnvBoost",
+                            Mathf.Lerp(0f, 0.60f, wet));
+                SetMatFloat(MaterialFactory.Cobble, "_GrazingBoost",
+                            Mathf.Lerp(0.26f, 0.60f, wet));
+                SetMatFloat(MaterialFactory.Concrete, "_EnvBoost",
+                            Mathf.Lerp(0f, 0.50f, wet));
+                SetMatFloat(MaterialFactory.Concrete, "_GrazingBoost",
+                            Mathf.Lerp(0.18f, 0.45f, wet));
+            }
+            if (_rain != null)
+            {
+                ParticleSystem.EmissionModule emission = _rain.emission;
+                emission.enabled = _rainAmount > 0.02f;
+                emission.rateOverTime = _rainAmount * 900f;
+            }
+
             MaterialFactory.SetSun(sunDir,
                 _sun != null ? _sun.color * _sun.intensity
                              : new Color(0.02f, 0.03f, 0.06f),

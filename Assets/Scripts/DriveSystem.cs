@@ -44,6 +44,8 @@ namespace GemeoDigital
         private float _bodyRoll;
         private float _bodyPitch;
         private float _impactShake; // tranco curto ao bater na parede
+        private float _fuel = 0.82f;   // painel vivo (v0.8, padrão
+        private float _odometerKm;     // simulador de caminhão)
         private AudioSource _horn;
         private GUIStyle _btnStyle;
         private GUIStyle _speedStyle;
@@ -480,6 +482,8 @@ namespace GemeoDigital
                 GUI.Label(new Rect(Screen.width / 2f - 120f * s,
                                    Screen.height - 150f * s, 240f * s, 26f * s),
                           "Porta aberta", _smallStyle);
+            if (_interiorCam)
+                DrawLiveDashboard(s, kmh, gear);
 
             // Volante arrastável (canto inferior esquerdo)
             float wheelR = Mathf.Min(Screen.width, Screen.height) * 0.17f;
@@ -527,6 +531,48 @@ namespace GemeoDigital
                            _btnStyle))
                 ExitBus();
             GUI.backgroundColor = oldBg;
+        }
+
+        /// <summary>Painel vivo da cabine (v0.8, régua do simulador
+        /// de caminhão): conta-giros, combustível que baixa rodando,
+        /// temperatura, odômetro e luzes de aviso — tudo reagindo
+        /// ao dirigir, desenhado em código.</summary>
+        private void DrawLiveDashboard(float s, float kmh, string gear)
+        {
+            _fuel = Mathf.Max(0.05f,
+                _fuel - Mathf.Abs(_speed) * Time.deltaTime * 0.00004f);
+            _odometerKm += Mathf.Abs(_speed) * Time.deltaTime / 1000f;
+            float rpm = 650f + Mathf.Clamp01(kmh / 80f) * 1650f +
+                        Mathf.Abs(TouchThrottle) * 350f;
+            float temp = 82f + Mathf.Clamp01(kmh / 80f) * 14f;
+            float w = 430f * s, h = 86f * s;
+            var rect = new Rect(Screen.width / 2f - w / 2f,
+                                Screen.height - 118f * s - h - 8f * s,
+                                w, h);
+            GUI.DrawTexture(rect, _panelTex);
+            string line1 = string.Format(
+                "RPM {0:0}   Marcha {1}   {2:0} km/h",
+                rpm, gear, kmh);
+            string line2 = string.Format(
+                "Combustivel {0:0}%   Temp {1:0}C   Odometro {2:0.0} km{3}",
+                _fuel * 100f, temp, _odometerKm,
+                _door01 > 0.25f ? "   PORTA" : "");
+            GUI.Label(new Rect(rect.x, rect.y + 6f * s, w, 34f * s),
+                      line1, _smallStyle);
+            GUI.Label(new Rect(rect.x, rect.y + 40f * s, w, 34f * s),
+                      line2, _smallStyle);
+            // barra de combustível
+            var barBg = new Rect(rect.x + 18f * s, rect.y + h - 14f * s,
+                                 w - 36f * s, 7f * s);
+            GUI.DrawTexture(barBg, _panelTex);
+            Color old = GUI.color;
+            GUI.color = _fuel < 0.18f
+                ? new Color(1f, 0.35f, 0.25f)
+                : new Color(0.35f, 0.95f, 0.45f);
+            GUI.DrawTexture(new Rect(barBg.x, barBg.y,
+                                     barBg.width * _fuel, barBg.height),
+                            Texture2D.whiteTexture);
+            GUI.color = old;
         }
 
         /// <summary>Arrastar o volante gira a direção, como nos

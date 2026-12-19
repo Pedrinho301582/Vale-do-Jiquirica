@@ -20,8 +20,8 @@ namespace GemeoDigital.Editor
         private const string NomeProduto = "Vale Simulador";
         private const string Empresa = "Joao Pedro Oliveira Silva";
         private const string BundleId = "com.joaopedro.valesimulator";
-        private const string Versao = "0.7.0";
-        private const int CodigoVersao = 8;
+        private const string Versao = "0.8.0";
+        private const int CodigoVersao = 9;
 
         [MenuItem("Vale Simulador/Configurar para as lojas")]
         public static void Configurar()
