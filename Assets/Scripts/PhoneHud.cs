@@ -1173,7 +1173,7 @@ namespace GemeoDigital
             }
             y += 54f * s;
             GUI.Label(new Rect(body.x + 8f * s, y, body.width - 16f * s, 88f * s),
-                      "Vale Simulador: O Centenário Mutuipense v0.5.1\n" +
+                      "Vale Simulador: O Centenário Mutuipense v0.6\n" +
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM\n" +
                       "Apps próprios do jogo, sem marcas reais.",
                       _centerSmall);

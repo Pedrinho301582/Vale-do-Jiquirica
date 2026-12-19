@@ -32,6 +32,10 @@ namespace GemeoDigital
         private Vector2 _joystickValue;   // -1..1
         private Vector2 _lastLookPos;
 
+        /// <summary>Dirigindo o ônibus (DriveSystem), quem move o
+        /// jogador é a câmera do ônibus; o andar/voar pausa.</summary>
+        public bool InputLocked;
+
         // Botões do HUD (celular)
         public bool TouchUpHeld;
         public bool TouchDownHeld;
@@ -58,6 +62,7 @@ namespace GemeoDigital
 
         private void Update()
         {
+            if (InputLocked) return;
             HandleKeyboardCityKeys();
             if (Input.GetKeyDown(KeyCode.F)) ToggleFly();
 

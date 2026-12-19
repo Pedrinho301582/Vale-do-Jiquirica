@@ -17,6 +17,7 @@ namespace GemeoDigital
         public float WheelRadius;
         public bool IsStreetViewCar;
         public bool IsSchoolBus;
+        public bool IsUrbanBus;
         public bool IsMotorcycle;
         // Materiais próprios (só veículos em movimento): freio e setas
         public Material BrakeMaterial;
@@ -25,6 +26,12 @@ namespace GemeoDigital
         // Ônibus escolar: luzes âmbar do teto + porta que abre
         public Material AmberMaterial;
         public Transform SchoolDoorPivot;
+        // Porta genérica (v0.6): no escolar é o mesmo pivô de
+        // SchoolDoorPivot (mantido por compatibilidade); no urbano
+        // DoorPivot é a folha dianteira da porta dupla e
+        // DoorPivotRear a folha traseira (abrem em sentidos opostos).
+        public Transform DoorPivot;
+        public Transform DoorPivotRear;
 
         public void SetBrake(bool on)
         {
@@ -52,12 +59,19 @@ namespace GemeoDigital
                 AmberMaterial.SetFloat("_EmissionAlways", lit ? 3.0f : 0.0f);
         }
 
-        /// <summary>open01: 0 = porta fechada, 1 = aberta para fora.</summary>
+        /// <summary>open01: 0 = porta fechada, 1 = aberta para fora.
+        /// Serve para o escolar (uma folha) e para o urbano (porta
+        /// dupla: as duas folhas giram para fora, em sentidos
+        /// opostos, como uma porta pantográfica simplificada).</summary>
         public void SetDoorOpen(float open01)
         {
-            if (SchoolDoorPivot == null) return;
-            float angle = -78f * Mathf.Clamp01(open01);
-            SchoolDoorPivot.localRotation = Quaternion.Euler(0f, angle, 0f);
+            float open = Mathf.Clamp01(open01);
+            Transform front = DoorPivot != null ? DoorPivot : SchoolDoorPivot;
+            if (front != null)
+                front.localRotation = Quaternion.Euler(0f, -78f * open, 0f);
+            if (DoorPivotRear != null)
+                DoorPivotRear.localRotation =
+                    Quaternion.Euler(0f, 78f * open, 0f);
         }
     }
 
@@ -79,7 +93,8 @@ namespace GemeoDigital
     /// cache por tipo/cor e poucos renderers por veículo em movimento
     /// (carroceria+interior numa mesh só, vidros+sombra de contato,
     /// 4 rodas, luzes, freio e 2 setas = 10; moto = 8; ônibus escolar
-    /// = 13, mas só há 1-2 por cidade). A sombra de contato barata
+    /// e urbano = 13, mas só há 1-2 de cada por cidade). A sombra de
+    /// contato barata
     /// (elipse com alpha por vértice) vai na mesh transparente dos
     /// vidros: zero draw call extra. Frente do veículo = +Z, chão y=0.
     /// </summary>
@@ -219,16 +234,35 @@ namespace GemeoDigital
             return Assemble(CarType.SchoolBus, SchoolYellow, false, true, city);
         }
 
+        /// <summary>Ônibus urbano brasileiro detalhado (v0.6, régua
+        /// Rodobus Simulador), sem marca nenhuma: letreiro de destino
+        /// frontal com o nome da cidade em letras âmbar de verdade
+        /// (fonte bitmap própria), letreiro lateral de linha, porta
+        /// dupla dianteira direita que abre (SetDoorOpen), catraca e
+        /// cofre perto do motorista, corrimãos amarelos, passageiros
+        /// sentados e faixa lateral colorida. colorIndex segue a
+        /// paleta PaintColors (a faixa contrasta com a pintura).</summary>
+        public static GameObject CreateUrbanBus(string cityName, int colorIndex)
+        {
+            string city = string.IsNullOrEmpty(cityName) ? "Mutuípe" : cityName;
+            Color paint = PaintColors[Mathf.Abs(colorIndex) % PaintColors.Length];
+            return Assemble(CarType.Bus, paint, false, true, null,
+                            true, city);
+        }
+
         private static GameObject Assemble(CarType type, Color paint, bool streetView,
                                            bool dynamicLights, string schoolCity,
-                                           bool withRider = true)
+                                           bool withRider = true,
+                                           string urbanCity = null)
         {
             Dimensions d = Dims(type);
             bool moto = type == CarType.Motorcycle;
             bool school = type == CarType.SchoolBus;
+            bool urban = type == CarType.Bus && !string.IsNullOrEmpty(urbanCity);
 
             string rootName = streetView ? "CarroStreetView"
                 : school ? "OnibusEscolar_" + schoolCity
+                : urban ? "OnibusUrbano_" + urbanCity
                 : moto ? "Moto" : "Carro_" + type;
             var root = new GameObject(rootName);
 
@@ -236,7 +270,7 @@ namespace GemeoDigital
             body.transform.SetParent(root.transform, false);
             body.AddComponent<MeshFilter>().sharedMesh =
                 GetBodyMesh(type, paint, streetView,
-                            moto ? withRider : dynamicLights);
+                            moto ? withRider : dynamicLights, urban);
             MeshRenderer bodyRenderer = body.AddComponent<MeshRenderer>();
             bodyRenderer.sharedMaterial = MaterialFactory.CarPaint;
             bodyRenderer.shadowCastingMode =
@@ -247,7 +281,8 @@ namespace GemeoDigital
                 // Vidros + sombra de contato (moto: so a sombra)
                 var glass = new GameObject("Vidros");
                 glass.transform.SetParent(root.transform, false);
-                glass.AddComponent<MeshFilter>().sharedMesh = GetGlassMesh(type);
+                glass.AddComponent<MeshFilter>().sharedMesh =
+                    GetGlassMesh(type, urban);
                 MeshRenderer glassRenderer = glass.AddComponent<MeshRenderer>();
                 glassRenderer.sharedMaterial = GlassMaterial;
                 glassRenderer.shadowCastingMode =
@@ -259,6 +294,7 @@ namespace GemeoDigital
             visual.WheelRadius = d.WheelRadius;
             visual.IsStreetViewCar = streetView;
             visual.IsSchoolBus = school;
+            visual.IsUrbanBus = urban;
             visual.IsMotorcycle = moto;
 
             Mesh wheelMesh = GetWheelMesh(d.WheelRadius, d.WheelWidth);
@@ -349,6 +385,7 @@ namespace GemeoDigital
                 doorRenderer.shadowCastingMode =
                     UnityEngine.Rendering.ShadowCastingMode.On;
                 visual.SchoolDoorPivot = pivot.transform;
+                visual.DoorPivot = pivot.transform; // mesmo pivô
                 visual.SetDoorOpen(0f);
 
                 // Luzes âmbar do teto (frente e traseira)
@@ -362,7 +399,54 @@ namespace GemeoDigital
                     UnityEngine.Rendering.ShadowCastingMode.Off;
                 visual.SetAmber(false);
             }
+
+            if (urban)
+            {
+                // Letreiros (frente, laterais e traseira) numa mesh só
+                var signs = new GameObject("LetreirosUrbano");
+                signs.transform.SetParent(root.transform, false);
+                signs.AddComponent<MeshFilter>().sharedMesh =
+                    GetUrbanSignMesh(urbanCity);
+                MeshRenderer signRenderer = signs.AddComponent<MeshRenderer>();
+                signRenderer.sharedMaterial = GetUrbanSignMaterial(urbanCity);
+                signRenderer.shadowCastingMode =
+                    UnityEngine.Rendering.ShadowCastingMode.Off;
+
+                // Porta dupla dianteira direita: duas folhas de vidro
+                // com pivô nas bordas do vão (z 3,80..5,00). O vão
+                // escuro, os degraus e a faixa segmentada vão na mesh
+                // da carroceria (AddUrbanExterior).
+                float halfW = d.Width * 0.5f;
+                visual.DoorPivot = AddUrbanDoorLeaf(root, paint,
+                    new Vector3(halfW + 0.045f, 0f, 5.00f), true);
+                visual.DoorPivotRear = AddUrbanDoorLeaf(root, paint,
+                    new Vector3(halfW + 0.045f, 0f, 3.80f), false);
+                visual.SetDoorOpen(0f);
+            }
             return root;
+        }
+
+        /// <summary>Uma folha da porta dupla do urbano. frontLeaf:
+        /// pivô na borda da frente e folha estendendo para trás;
+        /// senão pivô atrás e folha para a frente.</summary>
+        private static Transform AddUrbanDoorLeaf(GameObject root, Color paint,
+                                                  Vector3 pivotPos,
+                                                  bool frontLeaf)
+        {
+            var pivot = new GameObject(frontLeaf ? "PortaUrbanoFrentePivo"
+                                                 : "PortaUrbanoTrasPivo");
+            pivot.transform.SetParent(root.transform, false);
+            pivot.transform.localPosition = pivotPos;
+            var leaf = new GameObject(frontLeaf ? "PortaUrbanoFrente"
+                                                : "PortaUrbanoTras");
+            leaf.transform.SetParent(pivot.transform, false);
+            leaf.AddComponent<MeshFilter>().sharedMesh =
+                GetUrbanDoorLeafMesh(paint, frontLeaf);
+            MeshRenderer leafRenderer = leaf.AddComponent<MeshRenderer>();
+            leafRenderer.sharedMaterial = MaterialFactory.CarPaint;
+            leafRenderer.shadowCastingMode =
+                UnityEngine.Rendering.ShadowCastingMode.On;
+            return pivot.transform;
         }
 
         private static Material MakeLightMaterial(Color tint)
@@ -535,6 +619,49 @@ namespace GemeoDigital
             return mesh;
         }
 
+        /// <summary>Folha da porta dupla do urbano, em coordenadas
+        /// locais do pivô: vidro grande em cima, painel embaixo,
+        /// borracha de vedação na borda e corrimão amarelo vertical
+        /// junto ao encontro das folhas.</summary>
+        private static Mesh GetUrbanDoorLeafMesh(Color paint, bool frontLeaf)
+        {
+            string key = "urban_door_" + paint + "_" + frontLeaf;
+            Mesh cached;
+            if (MeshCache.TryGetValue(key, out cached)) return cached;
+            float dir = frontLeaf ? -1f : 1f; // para onde a folha se estende
+            float cz = dir * 0.29f;
+            Color glass = new Color(0.13f, 0.23f, 0.33f);
+            Color rail = new Color(0.98f, 0.76f, 0.10f);
+            var b = new MeshBuilder();
+            // borracha de vedação (um pouco maior, atrás da folha)
+            b.AddBox(new Vector3(-0.006f, 1.465f, cz),
+                     new Vector3(0.040f, 2.21f, 0.60f), DarkTrim);
+            // folha pintada
+            b.AddBox(new Vector3(0f, 1.465f, cz),
+                     new Vector3(0.054f, 2.17f, 0.56f), paint);
+            // vidro grande da metade de cima + moldura
+            b.AddBox(new Vector3(0.029f, 2.03f, cz),
+                     new Vector3(0.014f, 0.92f, 0.46f), DarkTrim);
+            b.AddBox(new Vector3(0.034f, 2.03f, cz),
+                     new Vector3(0.012f, 0.84f, 0.40f), glass);
+            // painel inferior rebaixado + faixa na cor da pintura escura
+            b.AddBox(new Vector3(0.029f, 0.88f, cz),
+                     new Vector3(0.012f, 0.86f, 0.44f), paint * 0.88f);
+            b.AddBox(new Vector3(0.032f, 0.52f, cz),
+                     new Vector3(0.012f, 0.14f, 0.48f), DarkTrim);
+            // corrimão amarelo junto ao encontro das duas folhas
+            float edgeZ = dir * 0.52f;
+            b.AddBeam(new Vector3(0.075f, 1.02f, edgeZ),
+                      new Vector3(0.075f, 1.86f, edgeZ), 0.018f, rail, 6);
+            b.AddBeam(new Vector3(0.030f, 1.86f, edgeZ),
+                      new Vector3(0.075f, 1.86f, edgeZ), 0.014f, rail, 5);
+            b.AddBeam(new Vector3(0.030f, 1.02f, edgeZ),
+                      new Vector3(0.075f, 1.02f, edgeZ), 0.014f, rail, 5);
+            Mesh mesh = b.Finish()[0];
+            MeshCache[key] = mesh;
+            return mesh;
+        }
+
         // ---------------- carroceria + interior ----------------
 
         private static int SeedOf(Color paint, CarType type)
@@ -544,24 +671,25 @@ namespace GemeoDigital
         }
 
         private static Mesh GetBodyMesh(CarType type, Color paint, bool streetView,
-                                        bool withDriver)
+                                        bool withDriver, bool urban = false)
         {
             string key = "body3_" + type + "_" + paint + "_" + streetView +
-                         "_" + withDriver;
+                         "_" + withDriver + "_" + urban;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             var b = new MeshBuilder();
             if (type == CarType.Motorcycle)
                 BuildMotorcycleBody(b, paint, SeedOf(paint, type), withDriver);
             else
-                BuildCarBody(b, type, paint, streetView, withDriver);
+                BuildCarBody(b, type, paint, streetView, withDriver, urban);
             Mesh mesh = b.Finish()[0];
             MeshCache[key] = mesh;
             return mesh;
         }
 
         private static void BuildCarBody(MeshBuilder b, CarType type, Color paint,
-                                         bool streetView, bool withDriver)
+                                         bool streetView, bool withDriver,
+                                         bool urban = false)
         {
             Dimensions d = Dims(type);
             int seed = SeedOf(paint, type);
@@ -687,14 +815,17 @@ namespace GemeoDigital
             }
             else
             {
-                AddBoxyCabinAndInterior(b, type, d, paint, paintDark, seed, withDriver);
-                if (type == CarType.Bus)
+                AddBoxyCabinAndInterior(b, type, d, paint, paintDark, seed,
+                                        withDriver, urban);
+                if (type == CarType.Bus && !urban)
                 {
                     Color stripe = new Color(0.10f, 0.45f, 0.75f);
                     foreach (float sx in new[] { -1f, 1f })
                         b.AddBox(new Vector3(sx * (halfW + 0.005f), 0.95f, 0),
                                  new Vector3(0.02f, 0.35f, d.Length * 0.94f), stripe);
                 }
+                if (urban)
+                    AddUrbanExterior(b, d, paint);
                 if (school)
                 {
                     foreach (float sx in new[] { -1f, 1f })
@@ -844,7 +975,7 @@ namespace GemeoDigital
                                              d.CabinZ + d.CabinLength * 0.30f),
                                  new Vector3(0.025f, 0.045f, 0.20f), DarkTrim);
                 }
-                if (type == CarType.Bus)
+                if (type == CarType.Bus && !urban)
                 {
                     b.AddBox(new Vector3(0, d.RoofY - 0.24f, halfL + 0.015f),
                              new Vector3(1.70f, 0.34f, 0.04f), DarkTrim);
@@ -857,6 +988,89 @@ namespace GemeoDigital
 
             if (streetView)
                 AddStreetViewGear(b, d);
+        }
+
+        /// <summary>Cor da faixa lateral do urbano: azul em pintura
+        /// clara (o clássico branco com faixa azul), branca em
+        /// pintura escura/viva, para sempre contrastar.</summary>
+        private static Color UrbanStripeColor(Color paint)
+        {
+            float lum = paint.r * 0.299f + paint.g * 0.587f +
+                        paint.b * 0.114f;
+            return lum > 0.55f ? new Color(0.08f, 0.38f, 0.72f)
+                               : new Color(0.95f, 0.95f, 0.94f);
+        }
+
+        /// <summary>Exterior do ônibus urbano (v0.6): faixa lateral
+        /// colorida contornando a frente/traseira (no lado direito
+        /// ela para antes da porta), vão escuro da porta dupla com
+        /// degraus e frisos amarelos nas bordas, moldura do letreiro
+        /// de destino, grade do motor atrás e luzes de posição
+        /// laterais. Tudo na mesh da carroceria (zero draw call).</summary>
+        private static void AddUrbanExterior(MeshBuilder b, Dimensions d,
+                                             Color paint)
+        {
+            float halfW = d.Width * 0.5f;
+            float halfL = d.Length * 0.5f;
+            Color stripe = UrbanStripeColor(paint);
+            Color rail = new Color(0.98f, 0.76f, 0.10f);
+
+            // Faixa principal + filete fino acima dela. Lado esquerdo
+            // inteiro; direito só atrás da porta (z < 3,74).
+            b.AddBox(new Vector3(-halfW - 0.005f, 0.92f, 0),
+                     new Vector3(0.02f, 0.34f, d.Length * 0.94f), stripe);
+            b.AddBox(new Vector3(-halfW - 0.005f, 1.17f, 0),
+                     new Vector3(0.02f, 0.07f, d.Length * 0.94f), stripe);
+            b.AddBox(new Vector3(halfW + 0.005f, 0.92f, -0.60f),
+                     new Vector3(0.02f, 0.34f, 8.68f), stripe);
+            b.AddBox(new Vector3(halfW + 0.005f, 1.17f, -0.60f),
+                     new Vector3(0.02f, 0.07f, 8.68f), stripe);
+            // A faixa vira na frente e atrás, como pintura de verdade
+            b.AddBox(new Vector3(0, 0.92f, halfL + 0.005f),
+                     new Vector3(d.Width * 0.92f, 0.34f, 0.02f), stripe);
+            b.AddBox(new Vector3(0, 0.92f, -halfL - 0.005f),
+                     new Vector3(d.Width * 0.92f, 0.34f, 0.02f), stripe);
+
+            // Vão escuro da porta dupla (aparece quando ela abre; a
+            // carroceria não tem furo de verdade, igual ao escolar)
+            b.AddBox(new Vector3(halfW - 0.083f, 1.45f, 4.40f),
+                     new Vector3(0.19f, 2.20f, 1.16f),
+                     new Color(0.09f, 0.09f, 0.10f));
+            // Verga pintada acima da porta, até a faixa das janelas
+            b.AddBox(new Vector3(halfW - 0.03f, 2.64f, 4.40f),
+                     new Vector3(0.07f, 0.18f, 1.24f), paint);
+            // Frisos amarelos nas bordas do vão (visibilidade)
+            foreach (float edgeZ in new[] { 3.83f, 4.97f })
+                b.AddBox(new Vector3(halfW + 0.014f, 1.45f, edgeZ),
+                         new Vector3(0.012f, 2.18f, 0.05f), rail);
+            // Degraus de embarque (o de baixo vira estribo)
+            b.AddBox(new Vector3(halfW + 0.02f, 0.30f, 4.40f),
+                     new Vector3(0.30f, 0.07f, 1.08f), DarkTrim);
+            b.AddBox(new Vector3(halfW - 0.06f, 0.56f, 4.40f),
+                     new Vector3(0.24f, 0.07f, 1.08f),
+                     new Color(0.28f, 0.28f, 0.30f));
+            b.AddBox(new Vector3(halfW + 0.10f, 0.345f, 4.40f),
+                     new Vector3(0.10f, 0.02f, 1.08f), rail);
+
+            // Moldura do letreiro de destino (o texto vai na mesh
+            // dos letreiros, logo à frente desta caixa)
+            b.AddBox(new Vector3(0, d.RoofY - 0.24f, halfL + 0.012f),
+                     new Vector3(2.00f, 0.44f, 0.04f), DarkTrim);
+            // Moldura do letreiro traseiro + grade do motor atrás
+            b.AddBox(new Vector3(0, d.RoofY - 0.20f, -halfL - 0.005f),
+                     new Vector3(1.32f, 0.38f, 0.03f), DarkTrim);
+            b.AddBox(new Vector3(0, 1.52f, -halfL - 0.005f),
+                     new Vector3(1.50f, 0.66f, 0.02f), DarkTrim);
+            for (int i = 0; i < 4; i++)
+                b.AddBox(new Vector3(0, 1.32f + i * 0.14f, -halfL - 0.018f),
+                         new Vector3(1.40f, 0.045f, 0.012f),
+                         new Color(0.32f, 0.33f, 0.35f));
+
+            // Luzes de posição âmbar nas laterais
+            foreach (float sx in new[] { -1f, 1f })
+                foreach (float z in new[] { 3.30f, 0f, -3.60f })
+                    b.AddBox(new Vector3(sx * (halfW + 0.008f), 0.52f, z),
+                             new Vector3(0.016f, 0.07f, 0.16f), Amber);
         }
 
         private static void AddPlate(MeshBuilder b, Vector3 center, float facing,
@@ -1070,7 +1284,8 @@ namespace GemeoDigital
         }
 
         private static void AddBoxyCabinAndInterior(MeshBuilder b, CarType type,
-            Dimensions d, Color paint, Color paintDark, int seed, bool withDriver)
+            Dimensions d, Color paint, Color paintDark, int seed, bool withDriver,
+            bool urban = false)
         {
             float halfW = d.Width * 0.5f;
             float halfL = d.Length * 0.5f;
@@ -1117,6 +1332,7 @@ namespace GemeoDigital
                 {
                     float z = d.CabinZ - winSpan * 0.5f + i * winStep;
                     if (school && sx > 0 && z > halfL - 1.95f) continue;
+                    if (urban && sx > 0 && z > 3.55f) continue; // porta dupla
                     b.AddBox(new Vector3(sx * (halfW - 0.03f),
                                          (windowBottom + windowTop) * 0.5f, z),
                              new Vector3(0.07f, windowTop - windowBottom, 0.13f),
@@ -1155,7 +1371,7 @@ namespace GemeoDigital
             Color bench = school ? new Color(0.16f, 0.38f, 0.30f)
                         : type == CarType.Bus ? new Color(0.18f, 0.30f, 0.55f)
                         : SeatColors[Mathf.Abs(seed) % SeatColors.Length];
-            int rows = type == CarType.Van ? 3 : 6;
+            int rows = type == CarType.Van ? 3 : urban ? 8 : 6;
             float firstRowZ = type == CarType.Van ? 0.55f : halfL - 2.15f;
             for (int r = 0; r < rows; r++)
             {
@@ -1180,6 +1396,8 @@ namespace GemeoDigital
                                 wheelCenter + new Vector3(-0.21f, 0.04f, 0f),
                                 wheelCenter + new Vector3(0.21f, 0.04f, 0f),
                                 driverScale);
+            if (urban)
+                AddUrbanInterior(b, d, seed, withDriver, firstRowZ);
             foreach (float sx in new[] { -1f, 1f })
                 b.AddBeam(new Vector3(sx * halfW * 0.40f, windowBottom + 0.04f,
                                       halfL + 0.03f),
@@ -1187,6 +1405,91 @@ namespace GemeoDigital
                                       windowBottom + (windowTop - windowBottom) * 0.55f,
                                       halfL + 0.03f),
                           0.016f, DarkTrim, 5);
+        }
+
+        /// <summary>Interior do ônibus urbano (v0.6): catraca de
+        /// três braços e cofre do cobrador perto do motorista,
+        /// corrimãos amarelos no teto e nas laterais do corredor com
+        /// alças de segurar, banco preferencial amarelo na primeira
+        /// fileira e 3-6 passageiros sentados (determinístico pela
+        /// cor, para a mesh continuar em cache).</summary>
+        private static void AddUrbanInterior(MeshBuilder b, Dimensions d,
+                                             int seed, bool withDriver,
+                                             float firstRowZ)
+        {
+            Color rail = new Color(0.98f, 0.76f, 0.10f);
+            Color metal = new Color(0.42f, 0.44f, 0.47f);
+            float floorY = 0.62f;
+
+            // Cofre do cobrador, à direita do motorista
+            b.AddBox(new Vector3(0.02f, 1.02f, 3.98f),
+                     new Vector3(0.36f, 0.80f, 0.44f),
+                     new Color(0.25f, 0.27f, 0.30f));
+            b.AddBox(new Vector3(0.02f, 1.45f, 3.98f),
+                     new Vector3(0.40f, 0.06f, 0.48f), metal);
+            b.AddBox(new Vector3(0.02f, 1.49f, 3.98f),
+                     new Vector3(0.16f, 0.02f, 0.03f), DarkTrim); // fenda
+
+            // Catraca logo atrás da porta: poste + três braços
+            b.AddCylinder(new Vector3(0.42f, floorY, 3.38f),
+                          0.045f, 0.68f, 8, metal);
+            Vector3 hub = new Vector3(0.42f, 1.30f, 3.38f);
+            b.AddSphere(hub, 0.065f, 8, 5, DarkTrim);
+            b.AddBeam(hub, hub + new Vector3(0.34f, 0f, 0f), 0.018f, Chrome, 6);
+            b.AddBeam(hub, hub + new Vector3(-0.17f, 0f, 0.29f), 0.018f, Chrome, 6);
+            b.AddBeam(hub, hub + new Vector3(-0.17f, 0f, -0.29f), 0.018f, Chrome, 6);
+
+            // Balaústre amarelo junto à porta + corrimão sobre ela
+            b.AddBeam(new Vector3(0.98f, floorY, 3.72f),
+                      new Vector3(0.98f, 2.55f, 3.72f), 0.024f, rail, 6);
+            b.AddBeam(new Vector3(0.98f, 2.45f, 3.72f),
+                      new Vector3(0.98f, 2.45f, 4.85f), 0.020f, rail, 6);
+
+            // Corrimãos longitudinais do teto + montantes no corredor
+            foreach (float sx in new[] { -1f, 1f })
+            {
+                b.AddBeam(new Vector3(sx * 0.35f, 2.52f, 3.30f),
+                          new Vector3(sx * 0.35f, 2.52f, -3.80f),
+                          0.022f, rail, 6);
+                foreach (float z in new[] { 2.59f, 0.55f, -1.49f, -3.53f })
+                    b.AddBeam(new Vector3(sx * 0.30f, floorY, z),
+                              new Vector3(sx * 0.35f, 2.52f, z),
+                              0.020f, rail, 6);
+            }
+            // Alças de segurar penduradas (alternando os lados)
+            for (int i = 0; i < 6; i++)
+            {
+                float sx = i % 2 == 0 ? -1f : 1f;
+                float z = 2.20f - i * 1.0f;
+                b.AddBeam(new Vector3(sx * 0.35f, 2.52f, z),
+                          new Vector3(sx * 0.35f, 2.34f, z),
+                          0.011f, DarkTrim, 5);
+                b.AddBox(new Vector3(sx * 0.35f, 2.31f, z),
+                         new Vector3(0.17f, 0.035f, 0.04f), rail);
+            }
+
+            // Banco preferencial amarelo (primeira fileira, esquerda)
+            b.AddBox(new Vector3(-0.65f, floorY + 0.63f, firstRowZ),
+                     new Vector3(0.95f, 0.04f, 0.48f), rail);
+            b.AddBox(new Vector3(-0.65f, floorY + 0.99f, firstRowZ - 0.20f),
+                     new Vector3(0.95f, 0.80f, 0.04f), rail);
+
+            // Passageiros sentados (só no ônibus em movimento)
+            if (!withDriver) return;
+            int passengers = 3 + Mathf.Abs(seed) % 4; // 3 a 6
+            float[] slotX = { -0.87f, 0.87f, -0.43f, 0.43f, -0.87f, 0.43f };
+            int[] slotRow = { 1, 2, 3, 4, 5, 6 };
+            for (int i = 0; i < passengers; i++)
+            {
+                float x = slotX[i];
+                float z = firstRowZ - slotRow[i] * 1.02f;
+                // piso "virtual" na altura do banco elevado do ônibus
+                float seatFloor = 0.95f; // cabeça acima do encosto
+                AddSeatedPerson(b, x, z, seatFloor, seed + 11 + i * 13,
+                    new Vector3(x - 0.16f, seatFloor + 0.42f, z + 0.30f),
+                    new Vector3(x + 0.16f, seatFloor + 0.42f, z + 0.30f),
+                    1.05f);
+            }
         }
 
         /// <summary>Câmera 360° no teto, estilo carro do Street View
@@ -1357,9 +1660,9 @@ namespace GemeoDigital
 
         // ---------------- vidros ----------------
 
-        private static Mesh GetGlassMesh(CarType type)
+        private static Mesh GetGlassMesh(CarType type, bool urban = false)
         {
-            string key = "glass3_" + type;
+            string key = "glass3_" + type + "_" + urban;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             Dimensions d = Dims(type);
@@ -1471,6 +1774,8 @@ namespace GemeoDigital
                         float z = d.CabinZ - winSpan * 0.5f + (i + 0.5f) * winStep;
                         if (school && sx > 0 && z > halfL - 1.95f)
                             continue; // lugar da porta
+                        if (urban && sx > 0 && z > 3.55f)
+                            continue; // lugar da porta dupla
                         b.AddBox(new Vector3(sx * (halfW - 0.015f), glassY, z),
                                  new Vector3(0.025f, glassH, winStep - 0.16f),
                                  GlassColor);
@@ -1634,6 +1939,137 @@ namespace GemeoDigital
             string line1 = "PREFEITURA DE " + cityName.ToUpperInvariant();
             DrawBitmapText(pixels, W, H, line1, W / 2, 12, 5, ink);
             DrawBitmapText(pixels, W, H, "ESCOLAR", W / 2, 68, 8, ink);
+            tex.SetPixels(pixels);
+            tex.Apply(true);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.anisoLevel = 4;
+            return tex;
+        }
+
+        // ---------------- letreiros do ônibus urbano ----------------
+        // Mesma fonte bitmap 5x7 do escolar (ela não tem o caractere
+        // de bolinha, por isso a linha usa hífen): painel escuro com
+        // letras âmbar, igual a letreiro eletrônico de verdade. Uma
+        // textura só (frente em cima, lateral embaixo) e uma mesh só
+        // com frente, laterais e traseira = 1 draw call.
+
+        private static Material GetUrbanSignMaterial(string cityName)
+        {
+            string key = "urban_sign_" + cityName;
+            Material cached;
+            if (TextMaterialCache.TryGetValue(key, out cached)) return cached;
+            var mat = new Material(MaterialFactory.Plain);
+            mat.name = "Gemeo_LetreiroUrbano_" + cityName;
+            if (mat.HasProperty("_MainTex"))
+                mat.SetTexture("_MainTex", MakeUrbanSignTexture(cityName));
+            if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
+            TextMaterialCache[key] = mat;
+            return mat;
+        }
+
+        private static Mesh GetUrbanSignMesh(string cityName)
+        {
+            string key = "urban_sign_mesh_" + cityName;
+            Mesh cached;
+            if (MeshCache.TryGetValue(key, out cached)) return cached;
+            Dimensions d = Dims(CarType.Bus);
+            float halfW = d.Width * 0.5f;
+            float halfL = d.Length * 0.5f;
+            var b = new MeshBuilder();
+            Color white = Color.white;
+            // Faixas da textura (1024x352): destino v 0,449..1,
+            // linha lateral v 0..0,449.
+            const float bandV = 158f / 352f;
+            // Destino frontal, acima do para-brisa grande
+            float frontY = d.RoofY - 0.24f;
+            b.AddQuadUv(new Vector3(-0.95f, frontY - 0.18f, halfL + 0.035f),
+                        new Vector3(0.95f, frontY - 0.18f, halfL + 0.035f),
+                        new Vector3(0.95f, frontY + 0.18f, halfL + 0.035f),
+                        new Vector3(-0.95f, frontY + 0.18f, halfL + 0.035f),
+                        white, Vector3.forward,
+                        new Vector2(0f, bandV), new Vector2(1f, bandV),
+                        new Vector2(1f, 1f), new Vector2(0f, 1f));
+            // Traseira: recorte central da faixa do destino
+            float rearY = d.RoofY - 0.20f;
+            b.AddQuadUv(new Vector3(0.60f, rearY - 0.15f, -halfL - 0.022f),
+                        new Vector3(-0.60f, rearY - 0.15f, -halfL - 0.022f),
+                        new Vector3(-0.60f, rearY + 0.15f, -halfL - 0.022f),
+                        new Vector3(0.60f, rearY + 0.15f, -halfL - 0.022f),
+                        white, Vector3.back,
+                        new Vector2(0.18f, bandV), new Vector2(0.82f, bandV),
+                        new Vector2(0.82f, 1f), new Vector2(0.18f, 1f));
+            // Laterais da linha, logo atrás da porta (direita) e no
+            // mesmo lugar do outro lado; leitura como a do escolar.
+            float sideY = 1.52f, sideH = 0.34f, sideLen = 2.20f, sideZ = 2.55f;
+            b.AddQuadUv(new Vector3(halfW + 0.012f, sideY - sideH / 2, sideZ + sideLen / 2),
+                        new Vector3(halfW + 0.012f, sideY - sideH / 2, sideZ - sideLen / 2),
+                        new Vector3(halfW + 0.012f, sideY + sideH / 2, sideZ - sideLen / 2),
+                        new Vector3(halfW + 0.012f, sideY + sideH / 2, sideZ + sideLen / 2),
+                        white, Vector3.right,
+                        new Vector2(0f, 0f), new Vector2(1f, 0f),
+                        new Vector2(1f, bandV), new Vector2(0f, bandV));
+            b.AddQuadUv(new Vector3(-halfW - 0.012f, sideY - sideH / 2, sideZ - sideLen / 2),
+                        new Vector3(-halfW - 0.012f, sideY - sideH / 2, sideZ + sideLen / 2),
+                        new Vector3(-halfW - 0.012f, sideY + sideH / 2, sideZ + sideLen / 2),
+                        new Vector3(-halfW - 0.012f, sideY + sideH / 2, sideZ - sideLen / 2),
+                        white, Vector3.left,
+                        new Vector2(0f, 0f), new Vector2(1f, 0f),
+                        new Vector2(1f, bandV), new Vector2(0f, bandV));
+            Mesh mesh = b.Finish()[0];
+            MeshCache[key] = mesh;
+            return mesh;
+        }
+
+        /// <summary>Maior escala da fonte bitmap que cabe na faixa
+        /// (largura e altura, contando acento e cedilha).</summary>
+        private static int FitSignScale(string text, int bandHeight)
+        {
+            int byWidth = (int)(1024f * 0.92f / (Mathf.Max(1, text.Length) * 6f));
+            int byHeight = (bandHeight - 12) / 11; // folga da moldura
+            int scale = Mathf.Min(byWidth, byHeight);
+            return scale < 6 ? 6 : scale > 18 ? 18 : scale;
+        }
+
+        private static Texture2D MakeUrbanSignTexture(string cityName)
+        {
+            const int W = 1024, H = 352;
+            const int frontBandH = 194; // faixa do destino (topo)
+            var tex = new Texture2D(W, H, TextureFormat.RGBA32, true);
+            var pixels = new Color[W * H];
+            Color bg = new Color(0.05f, 0.04f, 0.03f); // painel apagado
+            Color ink = new Color(1.00f, 0.62f, 0.08f); // LED âmbar
+            Color frame = new Color(0.22f, 0.22f, 0.24f);
+            for (int i = 0; i < pixels.Length; i++) pixels[i] = bg;
+            // moldura fina nas duas faixas
+            FillRect(pixels, W, H, 0, 0, W, 6, frame);
+            FillRect(pixels, W, H, 0, frontBandH - 6, W, 6, frame);
+            FillRect(pixels, W, H, 0, frontBandH, W, 6, frame);
+            FillRect(pixels, W, H, 0, H - 6, W, 6, frame);
+
+            // Destino: nome da cidade em maiúsculas, com o número da
+            // linha numa caixinha à esquerda quando o nome é curto.
+            string dest = cityName.ToUpperInvariant();
+            int destScale = FitSignScale(dest, frontBandH);
+            int destTop = (frontBandH - 11 * destScale) / 2;
+            int destCenterX = W / 2;
+            if (dest.Length <= 8)
+            {
+                destCenterX = W / 2 + 60;
+                FillRect(pixels, W, H, 20, 30, 140, frontBandH - 60, frame);
+                FillRect(pixels, W, H, 28, 38, 124, frontBandH - 76, bg);
+                DrawBitmapText(pixels, W, H, "01", 90,
+                               (frontBandH - 11 * 10) / 2, 10, ink);
+            }
+            DrawBitmapText(pixels, W, H, dest, destCenterX, destTop,
+                           destScale, ink);
+
+            // Lateral: a linha do ônibus do Vale
+            const string line = "VALE - CENTRO";
+            int sideBandH = H - frontBandH;
+            int lineScale = FitSignScale(line, sideBandH);
+            DrawBitmapText(pixels, W, H, line, W / 2,
+                           frontBandH + (sideBandH - 11 * lineScale) / 2,
+                           lineScale, ink);
             tex.SetPixels(pixels);
             tex.Apply(true);
             tex.wrapMode = TextureWrapMode.Clamp;

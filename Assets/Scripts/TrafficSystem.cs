@@ -18,6 +18,15 @@ namespace GemeoDigital
     /// escolas municipais injetadas pelo CityBuilder), para perto
     /// da escola por alguns segundos com a porta aberta e as luzes
     /// âmbar piscando, e depois continua a rota.
+    /// v0.6: o ônibus urbano (letreiro de destino, porta dupla,
+    /// catraca) circula SEMPRE, inclusive no modo Leve do celular
+    /// (antes ele só entrava com CarCount >= 20 e no Leve, com 12,
+    /// nenhum ônibus urbano aparecia). Ele é extra, fora da
+    /// contagem de carros como o escolar: 1 no Leve/Normal, 2 na
+    /// Alta. Segue uma rota de pontos simples (lugares nomeados
+    /// da cidade, ou o centro), para ~5 s em cada ponto com a
+    /// seta direita piscando e a porta dupla abrindo, sem luz
+    /// âmbar (essa é só do escolar).
     /// </summary>
     public class TrafficSystem : MonoBehaviour
     {
@@ -48,12 +57,13 @@ namespace GemeoDigital
             public float Steer;
             public bool IsStreetView;
             public bool IsSchoolBus;
+            public bool IsUrbanBus;
             public bool IsMotorcycle;
             public bool BrakeForTurn;
             public System.Random Rng;
-            // Ônibus escolar: parada atual e estado da parada
+            // Ônibus (escolar/urbano): parada atual e estado dela
             public int StopIndex;
-            public bool StoppedAtSchool;
+            public bool StoppedAtStop;
             public float StopTimer;
             public float StopCooldown;
             public float DoorOpen01;
@@ -73,10 +83,16 @@ namespace GemeoDigital
         private bool _running;
         private string _cityName = "Mutuípe";
         private readonly List<StopPoint> _schoolStops = new List<StopPoint>();
+        private readonly List<StopPoint> _urbanStops = new List<StopPoint>();
 
-        /// <summary>Carros comuns ativos (+1 do Street View).
-        /// No celular (qualidade Leve) o Bootstrap reduz para ~14.</summary>
+        /// <summary>Carros comuns ativos (+1 do Street View; os
+        /// ônibus escolar e urbano são extras, fora desta contagem).
+        /// No celular (qualidade Leve) o Bootstrap reduz para 12.</summary>
         public int CarCount = 26;
+        /// <summary>Ônibus urbanos circulando. 0 = automático pelo
+        /// CarCount (1 no Leve/Normal, 2 na Alta, CarCount >= 30);
+        /// valor positivo força a quantidade (máx. 2).</summary>
+        public int UrbanBusCount = 0;
         public Vector3 StreetViewCarPosition { get; private set; }
         public bool HasStreetViewCar { get; private set; }
         public Vector3 SchoolBusPosition { get; private set; }
@@ -86,6 +102,13 @@ namespace GemeoDigital
         /// <summary>Sobe a cada parada do ônibus escolar (o celular
         /// usa para gerar a mensagem "ônibus parou na escola").</summary>
         public int SchoolBusStopCounter { get; private set; }
+        public Vector3 UrbanBusPosition { get; private set; }
+        public bool HasUrbanBus { get; private set; }
+        public bool UrbanBusStopped { get; private set; }
+        public string UrbanBusStopName { get; private set; }
+        /// <summary>Sobe a cada parada do ônibus urbano num ponto
+        /// (o celular pode avisar "ônibus parou no ponto").</summary>
+        public int UrbanBusStopCounter { get; private set; }
 
         /// <summary>(Re)inicia o tráfego para a cidade recém-carregada.</summary>
         public void StartTraffic(List<RoadPath> roads, Vector3 cityCenter, Transform player)
@@ -105,6 +128,7 @@ namespace GemeoDigital
             _cityCenter = cityCenter;
             _cityName = string.IsNullOrEmpty(cityName) ? "Mutuípe" : cityName;
             BuildSchoolStops(pois, cityCenter);
+            BuildUrbanStops(pois, cityCenter);
             BuildGraph(roads);
             if (_nodeList.Count < 4)
             {
@@ -125,8 +149,6 @@ namespace GemeoDigital
             for (int i = 0; i < CarCount; i++)
             {
                 CarType type = mix[i % mix.Length];
-                if (i == CarCount - 1 && CarCount >= 20)
-                    type = CarType.Bus; // um ônibus urbano nas qualidades maiores
                 SpawnAgent(type, rng.Next(0, CarFactory.PaintColors.Length),
                            false, new System.Random(rng.Next()));
             }
@@ -137,6 +159,15 @@ namespace GemeoDigital
             for (int i = 0; i < buses; i++)
                 SpawnAgent(CarType.SchoolBus, 0, false,
                            new System.Random(2026 + i * 17));
+            // Ônibus urbano da linha do Vale (extra, fora da
+            // contagem): circula sempre, também no Leve do celular.
+            // Branco com faixa azul; o segundo, azul claro.
+            int urbanBuses = UrbanBusCount > 0
+                ? (int)Mathf.Clamp(UrbanBusCount, 1, 2)
+                : CarCount >= 30 ? 2 : 1;
+            for (int i = 0; i < urbanBuses; i++)
+                SpawnAgent(CarType.Bus, i == 0 ? 0 : 9, false,
+                           new System.Random(1989 + i * 31));
             _running = true;
         }
 
@@ -148,11 +179,15 @@ namespace GemeoDigital
             _nodes.Clear();
             _nodeList.Clear();
             _schoolStops.Clear();
+            _urbanStops.Clear();
             _running = false;
             HasStreetViewCar = false;
             HasSchoolBus = false;
             SchoolBusStopped = false;
             SchoolBusStopName = "";
+            HasUrbanBus = false;
+            UrbanBusStopped = false;
+            UrbanBusStopName = "";
         }
 
         /// <summary>Paradas do ônibus escolar: escolas reais do OSM
@@ -197,12 +232,43 @@ namespace GemeoDigital
                    name.Contains("centro educacional");
         }
 
+        /// <summary>Pontos do ônibus urbano: lugares nomeados da
+        /// cidade (igreja, mercado, praça...), espaçados de pelo
+        /// menos ~120 m para a rota não parar toda hora no mesmo
+        /// quarteirão; sem lugar nomeado, o centro vira o ponto.
+        /// O centro entra sempre como ponto final da rota.</summary>
+        private void BuildUrbanStops(List<PoiInfo> pois, Vector3 cityCenter)
+        {
+            _urbanStops.Clear();
+            if (pois != null)
+                foreach (PoiInfo poi in pois)
+                {
+                    if (string.IsNullOrEmpty(poi.Name)) continue;
+                    bool tooClose = false;
+                    foreach (StopPoint kept in _urbanStops)
+                        if (Vector3.Distance(kept.Position, poi.Position) < 120f)
+                        { tooClose = true; break; }
+                    if (!tooClose)
+                        _urbanStops.Add(new StopPoint
+                        {
+                            Position = poi.Position, Name = poi.Name
+                        });
+                    if (_urbanStops.Count >= 12) break;
+                }
+            _urbanStops.Add(new StopPoint
+            {
+                Position = cityCenter, Name = "centro de " + _cityName
+            });
+        }
+
         private StopPoint CurrentStop(Agent agent)
         {
-            if (_schoolStops.Count == 0) return null;
-            int idx = ((agent.StopIndex % _schoolStops.Count) +
-                       _schoolStops.Count) % _schoolStops.Count;
-            return _schoolStops[idx];
+            List<StopPoint> stops = agent.IsUrbanBus ? _urbanStops
+                                                     : _schoolStops;
+            if (stops.Count == 0) return null;
+            int idx = ((agent.StopIndex % stops.Count) + stops.Count)
+                      % stops.Count;
+            return stops[idx];
         }
 
         // ---------------- grafo de ruas ----------------
@@ -262,6 +328,8 @@ namespace GemeoDigital
             GameObject car;
             if (type == CarType.SchoolBus)
                 car = CarFactory.CreateSchoolBus(_cityName);
+            else if (type == CarType.Bus)
+                car = CarFactory.CreateUrbanBus(_cityName, colorIndex);
             else if (type == CarType.Motorcycle)
                 car = CarFactory.CreateMotorcycle(colorIndex);
             else
@@ -273,19 +341,31 @@ namespace GemeoDigital
                 Visual = car.GetComponent<CarVisual>(),
                 IsStreetView = streetView,
                 IsSchoolBus = type == CarType.SchoolBus,
+                IsUrbanBus = type == CarType.Bus,
                 IsMotorcycle = type == CarType.Motorcycle,
                 Rng = rng,
                 Speed = 0f,
-                StopIndex = rng.Next(0, Math.Max(1, _schoolStops.Count)),
                 StopCooldown = 20f,
             };
-            if (agent.IsSchoolBus)
+            int stopCount = agent.IsUrbanBus ? _urbanStops.Count
+                                             : _schoolStops.Count;
+            agent.StopIndex = rng.Next(0, Math.Max(1, stopCount));
+            if (agent.IsSchoolBus || agent.IsUrbanBus)
             {
+                // Ônibus nasce perto de uma parada da rota dele
                 StopPoint stop = CurrentStop(agent);
                 Vector3 near = stop != null ? stop.Position : _cityCenter;
                 PlaceOnRandomEdge(agent, near, 650f);
-                HasSchoolBus = true;
-                SchoolBusPosition = car.transform.position;
+                if (agent.IsSchoolBus)
+                {
+                    HasSchoolBus = true;
+                    SchoolBusPosition = car.transform.position;
+                }
+                else
+                {
+                    HasUrbanBus = true;
+                    UrbanBusPosition = car.transform.position;
+                }
             }
             else
             {
@@ -336,6 +416,7 @@ namespace GemeoDigital
             }
             if (agent.IsStreetView) kmh = Mathf.Min(kmh, 30f); // ele vai devagar, fotografando
             if (agent.IsSchoolBus) kmh = Mathf.Min(kmh, 34f); // ônibus escolar, sem pressa
+            if (agent.IsUrbanBus) kmh = Mathf.Min(kmh, 36f); // urbano: ritmo de linha
             if (agent.IsMotorcycle) kmh = Mathf.Min(kmh * 1.12f, 52f);
             float variation = 0.85f + (float)agent.Rng.NextDouble() * 0.3f;
             return kmh / 3.6f * variation;
@@ -367,8 +448,10 @@ namespace GemeoDigital
                 float distPlayer = Vector3.Distance(agent.Car.transform.position, playerPos);
                 if (distPlayer > 1300f)
                 {
-                    agent.StoppedAtSchool = false;
+                    agent.StoppedAtStop = false;
                     agent.DoorOpen01 = 0f;
+                    if (agent.IsSchoolBus) SchoolBusStopped = false;
+                    if (agent.IsUrbanBus) UrbanBusStopped = false;
                     if (agent.Visual != null)
                     {
                         agent.Visual.SetDoorOpen(0f);
@@ -388,41 +471,60 @@ namespace GemeoDigital
                 float dist = toTarget.magnitude;
                 float targetY = TerrainHeight.Sample(target.x, target.z) + 0.08f;
 
-                // Ônibus escolar: chegou perto da escola da rota?
-                // Para por alguns segundos (porta abre, âmbar pisca).
-                StopPoint stop = agent.IsSchoolBus ? CurrentStop(agent) : null;
+                // Ônibus: chegou perto da parada da rota? O escolar
+                // para ~7 s na escola (porta + luz âmbar); o urbano
+                // para ~5 s no ponto (porta dupla + seta direita).
+                bool isBus = agent.IsSchoolBus || agent.IsUrbanBus;
+                StopPoint stop = isBus ? CurrentStop(agent) : null;
                 float distStop = stop != null
                     ? Vector3.Distance(pos, stop.Position) : float.MaxValue;
-                if (agent.IsSchoolBus)
+                bool approachingStop = isBus && !agent.StoppedAtStop &&
+                    agent.StopCooldown <= 0f && distStop < 95f;
+                if (isBus)
                 {
                     agent.StopCooldown -= dt;
-                    if (!agent.StoppedAtSchool && agent.StopCooldown <= 0f &&
+                    if (!agent.StoppedAtStop && agent.StopCooldown <= 0f &&
                         distStop < 55f)
                     {
-                        agent.StoppedAtSchool = true;
-                        agent.StopTimer = 7f;
-                        SchoolBusStopped = true;
-                        SchoolBusStopName = stop.Name;
-                        SchoolBusStopCounter++;
+                        agent.StoppedAtStop = true;
+                        agent.StopTimer = agent.IsUrbanBus ? 5f : 7f;
+                        if (agent.IsSchoolBus)
+                        {
+                            SchoolBusStopped = true;
+                            SchoolBusStopName = stop.Name;
+                            SchoolBusStopCounter++;
+                        }
+                        else
+                        {
+                            UrbanBusStopped = true;
+                            UrbanBusStopName = stop.Name;
+                            UrbanBusStopCounter++;
+                        }
                     }
-                    if (agent.StoppedAtSchool && agent.Speed < 0.5f)
+                    if (agent.StoppedAtStop && agent.Speed < 0.5f)
                     {
                         agent.StopTimer -= dt;
                         if (agent.StopTimer <= 0f)
                         {
-                            agent.StoppedAtSchool = false;
-                            agent.StopCooldown = 50f;
-                            agent.StopIndex++; // próxima escola da rota
-                            SchoolBusStopped = false;
+                            agent.StoppedAtStop = false;
+                            agent.StopCooldown =
+                                agent.IsUrbanBus ? 38f : 50f;
+                            agent.StopIndex++; // próxima parada da rota
+                            if (agent.IsSchoolBus)
+                                SchoolBusStopped = false;
+                            else
+                                UrbanBusStopped = false;
                         }
                     }
                 }
 
                 // Freia se houver veículo logo à frente
                 float desired = agent.CruiseSpeed;
-                float followDist = agent.IsSchoolBus ? 14f
+                float followDist = agent.IsUrbanBus ? 15f
+                                 : agent.IsSchoolBus ? 14f
                                  : agent.IsMotorcycle ? 7f : 9f;
-                float followSide = agent.IsMotorcycle ? 1.1f : 1.6f;
+                float followSide = agent.IsMotorcycle ? 1.1f
+                                 : isBus ? 1.7f : 1.6f;
                 foreach (Agent other in _agents)
                 {
                     if (other == agent) continue;
@@ -432,10 +534,23 @@ namespace GemeoDigital
                     if (ahead > 0f && ahead < followDist && side < followSide)
                         desired = Mathf.Min(desired, other.Speed * 0.9f);
                 }
-                if (agent.StoppedAtSchool)
+                if (agent.StoppedAtStop)
                     desired = 0f;
-                else if (agent.IsSchoolBus && agent.StopCooldown <= 0f &&
-                         distStop < 95f)
+                // Semáforo (v0.6): freia no vermelho/amarelo à frente,
+                // parando antes da linha de retenção do cruzamento.
+                SignalState signalState;
+                float signalDist;
+                if (CityLife.TryGetSignalAhead(pos, agent.Car.transform.forward,
+                                               30f, out signalState,
+                                               out signalDist) &&
+                    signalState != SignalState.Green)
+                {
+                    float stopAt = signalState == SignalState.Red ? 9f : 7f;
+                    if (signalDist < stopAt + 14f)
+                        desired = Mathf.Min(desired,
+                            Mathf.Clamp((signalDist - stopAt) * 0.55f, 0f, 4f));
+                }
+                if (approachingStop && desired > 0f)
                     desired = Mathf.Min(desired, 3.2f); // aproxima devagar
                 // Freia um pouco antes de uma curva fechada (não em
                 // todo nó: os pontos das ruas do OSM são densos)
@@ -444,37 +559,52 @@ namespace GemeoDigital
 
                 bool braking = desired < agent.Speed - 0.4f ||
                                (agent.BrakeForTurn && dist < 14f) ||
-                               agent.StoppedAtSchool;
+                               agent.StoppedAtStop;
                 if (agent.Visual != null)
                 {
                     agent.Visual.SetBrake(braking);
                     float blink = (Time.time * 1.6f + agent.WheelSpin * 0.01f) % 1f;
-                    int side = agent.StoppedAtSchool ? 0
-                             : agent.Steer > 14f ? 1
+                    // Urbano encostando no ponto: seta direita, como
+                    // ônibus de verdade. Escolar parado: sem seta.
+                    int side;
+                    if (agent.IsUrbanBus &&
+                        (agent.StoppedAtStop || approachingStop))
+                        side = 1;
+                    else if (agent.StoppedAtStop)
+                        side = 0;
+                    else
+                        side = agent.Steer > 14f ? 1
                              : agent.Steer < -14f ? -1 : 0;
                     agent.Visual.SetIndicator(side, blink < 0.55f);
                     if (agent.IsSchoolBus)
                     {
-                        bool amberOn = agent.StoppedAtSchool ||
-                            (agent.StopCooldown <= 0f && distStop < 95f);
+                        // Luz âmbar é só do escolar
+                        bool amberOn = agent.StoppedAtStop || approachingStop;
                         agent.Visual.SetAmber(amberOn &&
                             (Time.time * 1.4f) % 1f < 0.55f);
-                        float doorTarget = agent.StoppedAtSchool &&
+                    }
+                    if (isBus)
+                    {
+                        float doorTarget = agent.StoppedAtStop &&
                                            agent.Speed < 0.5f ? 1f : 0f;
                         agent.DoorOpen01 = Mathf.MoveTowards(
                             agent.DoorOpen01, doorTarget, dt * 1.6f);
                         agent.Visual.SetDoorOpen(agent.DoorOpen01);
                     }
                 }
-                float accel = desired < agent.Speed ? 6.5f
+                // Urbano acelera e freia suave, com passageiro em pé;
+                // os demais mantêm o ritmo de antes.
+                float accel = desired < agent.Speed
+                            ? agent.IsUrbanBus ? 3.6f : 6.5f
+                            : agent.IsUrbanBus ? 1.8f
                             : agent.IsSchoolBus ? 2.0f
                             : agent.IsMotorcycle ? 5.0f : 3.5f;
                 agent.Speed = Mathf.MoveTowards(agent.Speed, desired, dt * accel);
                 float step = agent.Speed * dt;
 
-                if (agent.StoppedAtSchool && agent.Speed < 0.05f)
+                if (agent.StoppedAtStop && agent.Speed < 0.05f)
                 {
-                    // Parado na escola: espera a porta e o timer.
+                    // Parado na parada: espera a porta e o timer.
                 }
                 else if (dist <= Mathf.Max(step, 0.6f))
                 {
@@ -519,6 +649,8 @@ namespace GemeoDigital
                     StreetViewCarPosition = agent.Car.transform.position;
                 if (agent.IsSchoolBus)
                     SchoolBusPosition = agent.Car.transform.position;
+                if (agent.IsUrbanBus)
+                    UrbanBusPosition = agent.Car.transform.position;
             }
         }
 
@@ -571,10 +703,10 @@ namespace GemeoDigital
                               + (float)agent.Rng.NextDouble() * 1.1f;
                 if (agent.IsStreetView && !string.IsNullOrEmpty(edge.RoadName))
                     score += 0.5f; // prefere ruas com nome (principais)
-                if (agent.IsSchoolBus)
+                if (agent.IsSchoolBus || agent.IsUrbanBus)
                 {
-                    // Rota do escolar: prefere seguir em direção à
-                    // próxima escola da lista de paradas.
+                    // Rota do ônibus: prefere seguir em direção à
+                    // próxima parada (escola ou ponto) da lista.
                     StopPoint stop = CurrentStop(agent);
                     if (stop != null)
                     {

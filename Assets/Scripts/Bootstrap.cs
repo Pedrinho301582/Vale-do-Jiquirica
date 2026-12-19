@@ -142,6 +142,9 @@ namespace GemeoDigital
 
             gameObject.AddComponent<Hud>();
             gameObject.AddComponent<PhoneHud>(); // celular dentro do jogo
+            gameObject.AddComponent<DriveSystem>(); // dirigir o ônibus (v0.6)
+            gameObject.AddComponent<WaveHand>();    // botão de acenar (v0.6)
+            gameObject.AddComponent<CityLife>();    // semáforos e pedestres (v0.6)
             ApplyQuality(false);
         }
 
@@ -604,6 +607,10 @@ namespace GemeoDigital
             if (_currentCity != null && _currentCity.Root != null)
                 Destroy(_currentCity.Root);
             _traffic.StopTraffic();
+            if (DriveSystem.Instance != null)
+                DriveSystem.Instance.OnCityChanged();
+            CityLife life = GetComponent<CityLife>();
+            if (life != null) life.StopLife();
 
             _currentCity = CityBuilder.Build(data, transform, Quality);
             _cityLoadedOnce = true;
@@ -625,6 +632,10 @@ namespace GemeoDigital
                                   Player.transform, _currentCity.Pois,
                                   city.Name,
                                   Quality == QualityLevel.Alta ? 2 : 1);
+            CityLife cityLife = GetComponent<CityLife>();
+            if (cityLife != null)
+                cityLife.StartLife(_currentCity.DrivableRoads, center,
+                                   Player.transform, Quality);
             CreateChristmasLights(center);
             IsLoading = false;
             RefreshProbe();

@@ -1,4 +1,18 @@
-# Vale Simulador — Unity 6 (v0.5)
+# Vale Simulador: O Centenário Mutuipense — Unity 6 (v0.6)
+
+## O que mudou na v0.6 — régua Rodobus Simulador (19/12/2026)
+
+O João definiu: igual ou melhor que o Rodobus Simulador. Entrou o
+**modo dirigir o ônibus urbano** (volante arrastável, pedais,
+velocímetro, câmera interna no banco do motorista e externa, porta
+que abre parado, buzina; PC: WASD, V/P/H/G), **ônibus urbano
+detalhado** com letreiro de destino/linha, porta dupla, catraca,
+corrimãos e passageiros circulando e parando nos pontos em todas as
+qualidades, **semáforos funcionais** nos cruzamentos principais
+(o tráfego freia no vermelho), **pedestres** andando nas calçadas
+das ruas reais e o **botão Acenar** (braço acenando na tela; perto
+do carro 360°, o jogo avisa que ele passou filmando). Sem colisão
+ainda — documentado no REALISMO.md.
 
 **Vale Simulador** é um gêmeo digital "como na vida real" das cidades de **Mutuípe, Amargosa,
 Jiquiriçá, Laje e Ubaíra** (Vale do Jiquiriçá, BA), feito para o João —

@@ -95,8 +95,9 @@ namespace GemeoDigital
             DrawCityButtons(boot, s);
             DrawSideButtons(boot, s);
             DrawInfoPanel(boot, s);
-            DrawJoystick(boot);
+            if (!DriveSystem.IsDriving) DrawJoystick(boot);
             DrawStreetViewAlert(boot, s);
+            DrawWaveText(s);
         }
 
         private void DrawCityButtons(Bootstrap boot, float s)
@@ -144,6 +145,23 @@ namespace GemeoDigital
             {
                 player.TouchUpHeld = false;
                 player.TouchDownHeld = false;
+            }
+            // Dirigir o ônibus (v0.6) e acenar (pedido do João)
+            if (!DriveSystem.IsDriving)
+            {
+                Color oldDrive = GUI.backgroundColor;
+                GUI.backgroundColor = new Color(0.95f, 0.62f, 0.12f);
+                if (GUI.Button(new Rect(x, y, w, h), "Dirigir onibus",
+                               _buttonStyle))
+                {
+                    if (DriveSystem.Instance != null)
+                        DriveSystem.Instance.ToggleDrive();
+                }
+                GUI.backgroundColor = oldDrive;
+                y -= h + margin;
+                if (GUI.Button(new Rect(x, y, w, h), "Acenar", _buttonStyle))
+                    WaveHand.Wave();
+                y -= h + margin;
             }
             player.TouchFastHeld = GUI.RepeatButton(
                 new Rect(x, y, w, h), "Rapido >>", _buttonStyle);
@@ -199,14 +217,14 @@ namespace GemeoDigital
 
             // Créditos + ajuda, rodapé
             string help = Application.isMobilePlatform
-                ? "Joystick move • arraste para olhar • botão Celular abre os apps do jogo"
+                ? "Joystick move • arraste para olhar • Dirigir onibus • Acenar • Celular"
                 : "WASD + mouse • F voa • C abre o celular • Shift acelera • 1-5 cidades • Esc solta o mouse";
             GUI.Label(new Rect(10f * s, Screen.height - 44f * s,
                                Screen.width - 20f * s, 20f * s), help, _smallStyle);
             GUI.Label(new Rect(10f * s, Screen.height - 24f * s,
                                Screen.width - 20f * s, 20f * s),
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM • texturas ambientCG (CC0)  •  " +
-                      "Vale Simulador: O Centenário Mutuipense v0.5.1", _smallStyle);
+                      "Vale Simulador: O Centenário Mutuipense v0.6", _smallStyle);
         }
 
         private void DrawJoystick(Bootstrap boot)
@@ -235,6 +253,18 @@ namespace GemeoDigital
             float guiY = Screen.height - centerFromBottom.y;
             GUI.DrawTexture(new Rect(centerFromBottom.x - radius, guiY - radius,
                                      radius * 2f, radius * 2f), _circleTex);
+        }
+
+        private void DrawWaveText(float s)
+        {
+            if (string.IsNullOrEmpty(WaveHand.LastWaveText)) return;
+            if (Time.time - WaveHand.LastWaveTime > 4.5f) return;
+            float w = Mathf.Min(680f * s, Screen.width * 0.92f);
+            float h = 44f * s;
+            var rect = new Rect((Screen.width - w) / 2f,
+                                Screen.height * 0.24f, w, h);
+            GUI.DrawTexture(rect, _panelTex);
+            GUI.Label(rect, WaveHand.LastWaveText, _alertStyle);
         }
 
         private void DrawStreetViewAlert(Bootstrap boot, float s)

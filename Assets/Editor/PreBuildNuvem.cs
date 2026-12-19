@@ -227,8 +227,8 @@ namespace GemeoDigital.Editor
         private const string NomeProduto = "Vale Simulador";
         private const string Empresa = "Joao Pedro Oliveira Silva";
         private const string BundleId = "com.joaopedro.valesimulator";
-        private const string Versao = "0.5.1";
-        private const int CodigoVersao = 6;
+        private const string Versao = "0.6.0";
+        private const int CodigoVersao = 7;
         private const string CenaPrincipal = "Assets/Scenes/Main.unity";
 
         // Roda assim que o editor (local ou da nuvem) abre o
