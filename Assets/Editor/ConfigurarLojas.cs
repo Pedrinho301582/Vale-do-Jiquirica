@@ -6,24 +6,24 @@ using UnityEngine;
 namespace GemeoDigital.Editor
 {
     /// <summary>
-    /// Menu "Vale do Jiquirica > Configurar para as lojas".
+    /// Menu "Vale Simulator > Configurar para as lojas".
     /// Ajusta os PlayerSettings para publicacao na Google Play e na
     /// App Store. Rodar uma vez no Unity 6 antes do primeiro build.
     ///
     /// ATENCAO - decisoes do Joao antes do primeiro envio:
-    /// - Nome final do app (provisorio: "Vale do Jiquirica 3D").
-    /// - Bundle id (provisorio: com.joaopedro.valedojiquirica).
+    /// - Nome definitivo do app (definido pelo Joao em 19/12/2026): "Vale Simulator".
+    /// - Bundle id (provisorio: com.joaopedro.valesimulator; lancamento gratuito por APK/link, sem loja paga).
     ///   Depois que o app e publicado, o bundle id NUNCA pode mudar.
     /// </summary>
     public static class ConfigurarLojas
     {
-        private const string NomeProduto = "Vale do Jiquirica 3D";
+        private const string NomeProduto = "Vale Simulator";
         private const string Empresa = "Joao Pedro Oliveira Silva";
-        private const string BundleId = "com.joaopedro.valedojiquirica";
-        private const string Versao = "0.3.0";
-        private const int CodigoVersao = 3;
+        private const string BundleId = "com.joaopedro.valesimulator";
+        private const string Versao = "0.4.0";
+        private const int CodigoVersao = 4;
 
-        [MenuItem("Vale do Jiquirica/Configurar para as lojas")]
+        [MenuItem("Vale Simulator/Configurar para as lojas")]
         public static void Configurar()
         {
             // Identidade do app (as duas lojas)
@@ -83,7 +83,7 @@ namespace GemeoDigital.Editor
             }
 
             AssetDatabase.SaveAssets();
-            EditorUtility.DisplayDialog("Vale do Jiquirica",
+            EditorUtility.DisplayDialog("Vale Simulator",
                 "PlayerSettings configurados para as lojas:\n\n" +
                 "- Nome: " + NomeProduto + " (provisorio)\n" +
                 "- Bundle id: " + BundleId + " (provisorio - nao muda " +

@@ -15,7 +15,7 @@ namespace GemeoDigital
 
     /// <summary>
     /// Constrói uma cidade em runtime a partir dos dados reais do
-    /// OpenStreetMap + relevo SRTM (v0.3 "gráficos igual da vida real"):
+    /// OpenStreetMap + relevo SRTM (v0.4 "vida real no jogo"):
     /// terreno com morros pintado por declive, ruas de asfalto novo /
     /// paralelepípedo claro gasto / terra conforme a via, calçada e
     /// sarjeta, faixas gastas e de pedestre, casas detalhadas (beiral,
@@ -25,7 +25,13 @@ namespace GemeoDigital
     /// postes com fiação densa, árvores em camadas, palmeiras, capim
     /// alphaTest e carros estacionados. Tudo em meshes combinadas por
     /// material (poucos draw calls) com texturas CC0 do ambientCG.
-    /// Nenhuma imagem do Google Street View é usada.
+    /// Modelagem manual própria do estilo geral das ruas do interior
+    /// baiano (casas térreas coloridas de telha cerâmica e beiral,
+    /// muros com portão, caixas d'água, parabólicas, postes com
+    /// fiação, calçadas, comércio com toldo/marquise, escolas com
+    /// muro e quadra). Nenhuma imagem do Google Street View é usada
+    /// nem fachada específica é copiada de foto; nomes/posições vêm
+    /// do OpenStreetMap/dados abertos e das informações do João.
     /// </summary>
     public static class CityBuilder
     {
@@ -156,6 +162,7 @@ namespace GemeoDigital
                 Center = GeoMath.ToLocal(data.centerLat, data.centerLon, 0f),
             };
 
+            InjectMutuipeSchools(ctx);
             BuildRoadGrid(ctx);
             BuildTerrain(ctx);
             BuildWater(ctx);
@@ -199,6 +206,54 @@ namespace GemeoDigital
             Vector3 baseCenter = P(origin, right, forward, x, y - sy * 0.5f, z);
             b.AddOrientedBox(baseCenter, right, forward,
                              new Vector3(sx, sy, sz), color, color);
+        }
+
+        /// <summary>
+        /// Escolas municipais de Mutuípe pedidas pelo João (v0.4):
+        /// Anísio Teixeira, Lídio Santos e Ana Lúcia Magalhães.
+        /// Elas existem de verdade (endereços públicos: Rua Santo
+        /// Antônio s/n, bairro Santo Antônio; Rua Joana Angélica 32,
+        /// Centro; Rua Dr. Alberto Mota 32/s/n, Centro), mas NÃO
+        /// constam no OpenStreetMap embutido — por isso entram aqui
+        /// como POIs extras só de Mutuípe, reaproveitando o prédio
+        /// de escola com muro, portão, quadra e letreiro do BuildPois
+        /// e virando parada prioritária do ônibus escolar
+        /// (kind "school").
+        ///
+        /// ATENÇÃO: as coordenadas abaixo são PROVISÓRIAS/aproximadas
+        /// (fonte secundária para Anísio Teixeira e Ana Lúcia
+        /// Magalhães; Lídio Santos sem coordenada confiável, colocada
+        /// provisoriamente no Centro, deslocada da Praça Goes Calmon
+        /// e do hospital). Não são localização exata: confirmar com
+        /// foto/GPS do João e ajustar aqui.
+        /// </summary>
+        private static void InjectMutuipeSchools(Ctx ctx)
+        {
+            if (ctx.Data == null || ctx.Data.slug != "Mutuipe") return;
+            if (ctx.Data.pois == null) ctx.Data.pois = new List<OsmPoi>();
+            // nome, lat, lon (PROVISÓRIAS, ver comentário acima)
+            var schools = new[]
+            {
+                new OsmPoi { name = "Escola Anísio Teixeira",
+                             kind = "school",
+                             lat = -13.228744, lon = -39.513792 },
+                new OsmPoi { name = "Escola Lídio Santos",
+                             kind = "school",
+                             lat = -13.228130, lon = -39.503852 },
+                new OsmPoi { name = "Centro Educacional Ana Lúcia Magalhães",
+                             kind = "school",
+                             lat = -13.229029, lon = -39.503736 },
+            };
+            foreach (OsmPoi school in schools)
+            {
+                bool exists = false;
+                foreach (OsmPoi poi in ctx.Data.pois)
+                    if (poi.name == school.name) { exists = true; break; }
+                if (!exists) ctx.Data.pois.Add(school);
+                // Casas geradas não nascem em cima da escola
+                ctx.RealBuildingCenters.Add(
+                    GeoMath.ToLocal(school.lat, school.lon, 0f));
+            }
         }
 
         private static void BuildRoadGrid(Ctx ctx)

@@ -10,7 +10,7 @@ namespace GemeoDigital
     ///   arrastar na tela para olhar; botões do HUD para voar e trocar
     ///   de cidade. Sem depender de teclado.
     /// Andar mantém os olhos a ~1,7 m do chão seguindo o relevo SRTM
-    /// (v0.3): sobe e desce as ladeiras junto com as ruas.
+    /// (v0.4): sobe e desce as ladeiras junto com as ruas.
     /// </summary>
     public class PlayerController : MonoBehaviour
     {
@@ -129,6 +129,14 @@ namespace GemeoDigital
 
         private void HandleMouseLook()
         {
+            // Com o celular do jogo aberto, o mouse fica livre para
+            // tocar nos apps (o jogo continua rodando atrás).
+            if (PhoneHud.IsOpen)
+            {
+                if (Cursor.lockState == CursorLockMode.Locked)
+                    Cursor.lockState = CursorLockMode.None;
+                return;
+            }
             if (Input.touchCount > 0) return;
             if (Input.GetMouseButtonDown(0) && Cursor.lockState != CursorLockMode.Locked)
             {
@@ -161,6 +169,10 @@ namespace GemeoDigital
                 switch (touch.phase)
                 {
                     case TouchPhase.Began:
+                        // Toque no celular do jogo é dos apps, não do
+                        // joystick nem da câmera.
+                        if (PhoneHud.ContainsScreenPoint(pos))
+                            break;
                         if (IsInJoystickZone(pos) && _joystickTouchId == -1)
                         {
                             _joystickTouchId = touch.fingerId;

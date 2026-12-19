@@ -1,6 +1,6 @@
-# Gêmeo Digital do Vale do Jiquiriçá — Unity 6 (v0.3)
+# Vale Simulator — Unity 6 (v0.4)
 
-Um gêmeo digital "como na vida real" das cidades de **Mutuípe, Amargosa,
+**Vale Simulator** é um gêmeo digital "como na vida real" das cidades de **Mutuípe, Amargosa,
 Jiquiriçá, Laje e Ubaíra** (Vale do Jiquiriçá, BA), feito para o João —
 que mora nas Traíras, em Mutuípe, e sonha em aparecer no Google Maps
 quando o carro do Street View passar. Aqui dentro, o carro já passa:
@@ -8,6 +8,59 @@ ele circula pelas ruas de verdade da cidade, com a câmera 360° no teto.
 Se ele chegar perto de você, o jogo avisa: **acene!** 👋
 
 Roda no **computador e no celular** (Android), com controles dos dois.
+
+## O que mudou na v0.4 — "a vida real dentro do jogo" (19/12/2026)
+
+Pedido do João: carros reais, ônibus escolares da prefeitura e
+aplicativos dentro do celular do jogo. Lançamento gratuito marcado
+para **25/12/2026 (Natal)** — APK/link compartilhável, sem loja paga.
+Direção de arte (esclarecimento dele): o Street View é só guia do
+**estilo geral** das ruas de Mutuípe; tudo é **modelado manualmente
+por código próprio** — nenhuma imagem do Google baixada/embutida,
+nenhuma fachada específica copiada. Nomes e posições vêm do
+OpenStreetMap/dados abertos e das informações do João.
+
+- **Carros bem mais detalhados** (procedurais, sem marcas): carroceria
+  em camadas com para-lamas arredondados, vidros transparentes com
+  **interior e motorista** visíveis, rodas com sulcos/aro de 5 raios/
+  disco de freio, faróis com projetores e luz diurna, grade cromada,
+  placas genéricas, maçanetas, espelhos, limpadores, escapamento,
+  antena; hatch, sedã, picape, SUV, van, ônibus e **moto nova com
+  piloto de capacete** circulando e inclinando nas curvas. Cores
+  brasileiras, meshes compartilhadas, modo Leve leve no Moto G60.
+- **Ônibus escolar da prefeitura**: amarelo escolar com letreiro
+  lateral "PREFEITURA DE <CIDADE>" + "ESCOLAR" (fonte bitmap própria
+  em código, sem brasão/logo), interior com bancos e motorista.
+  Circula preferindo as escolas, **para perto da escola por ~7 s com
+  a porta abrindo e luzes âmbar piscando**, depois segue para a
+  próxima. 1 por cidade (2 na qualidade Alta).
+- **As três escolas de Mutuípe** pedidas pelo João, com letreiro,
+  muro, portão e quadra: **Escola Anísio Teixeira** (Rua Santo
+  Antônio, bairro Santo Antônio), **Escola Lídio Santos** (Rua Joana
+  Angélica, 32, Centro) e **Centro Educacional Ana Lúcia
+  Magalhães** (Rua Dr. Alberto Mota, Centro). Honestidade: nenhuma
+  das três consta no OpenStreetMap (conferido no Nominatim/Overpass
+  em 19/12/2026); os endereços são reais (fontes públicas), mas as
+  **posições no jogo são provisórias/aproximadas**, a confirmar com
+  foto/GPS do João. O ônibus escolar para perto das três.
+- **Celular dentro do jogo** (`PhoneHud.cs`, botão "Celular" ou tecla
+  C): apps próprios, sem marcas reais — **Mapa** (ruas reais da
+  cidade, posição/direção, escolas, norte, zoom), **Câmera** (foto
+  de verdade salva na pasta do jogo), **Mensagens** (avisos do carro
+  360° e do ônibus escolar), **Relógio/Clima** (hora real da Bahia),
+  **Rádio** (estações fictícias locais com música gerada em código),
+  **Cidades** (agenda das 5, tocar viaja) e **Ajustes** (qualidade
+  Leve/Normal/Alta, voar/andar).
+- **Toque de Natal**: em dezembro (data real), árvore com luzinhas
+  piscando perto da praça/centro.
+
+Verificação da v0.4: scripts C# compilados fora do editor com
+`mcs` + stubs (zero erros/warnings); prévia web testada em Chrome
+headless (celular e PC, zero erros de console). **Ainda não testado
+dentro do editor Unity** — o primeiro Play/build continua sendo um
+teste. Limitações: interior/motorista simples, foto não vai direto
+para a galeria do Android, rádio procedural sem voz, posições das
+três escolas provisórias.
 
 ## O que mudou na v0.3 — "gráficos igual da vida real"
 
@@ -158,7 +211,7 @@ combinadas por material em células (culling do que está longe);
    `Main`.
 3. Em **Player Settings**: nome do jogo, pacote
    (ex.: `com.joao.gemeodigital`), orientação **Landscape**.
-   Ou rode o menu **Vale do Jiquirica → Configurar para as lojas**
+   Ou rode o menu **Vale Simulator → Configurar para as lojas**
    (ver seção das lojas).
 4. **Build** gera o `.apk` para testar no Moto G60 (copie e instale,
    permitindo fontes desconhecidas se o Android pedir), ou conecte o
@@ -304,11 +357,11 @@ O João confirmou: o destino é as duas lojas. O kit completo (guia,
 textos das fichas, política de privacidade, checklist, ícone e
 gráfico de destaque) fica na pasta `kit-lojas/` ao lado deste projeto.
 
-No Unity, rode uma vez o menu **Vale do Jiquirica → Configurar para
+No Unity, rode uma vez o menu **Vale Simulator → Configurar para
 as lojas** (`Assets/Editor/ConfigurarLojas.cs`): ele ajusta nome do
 produto (provisório, sem acento por segurança nos builds — o nome na
 loja pode ter acento), bundle id provisório
-`com.joaopedro.valedojiquirica` (**não muda depois de publicar**),
+`com.joaopedro.valesimulator` (provisório; lançamento gratuito por APK/link, sem loja paga),
 versão 0.3.0, paisagem, Android IL2CPP + ARM64 + AAB com API alvo 36
 (Android 16) e mínima 24, iOS mínimo 13.0 e o ícone de
 `Assets/Arte/icone-1024.png`.

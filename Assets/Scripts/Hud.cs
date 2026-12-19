@@ -151,6 +151,16 @@ namespace GemeoDigital
             string qualityLabel = "Qualidade: " + boot.QualityName;
             if (GUI.Button(new Rect(x, y, w, h), qualityLabel, _buttonStyle))
                 boot.CycleQuality();
+            y -= h + margin;
+            // Celular dentro do jogo (apps próprios, sem marcas reais)
+            string phoneLabel = PhoneHud.UnreadCount > 0
+                ? "Celular (" + PhoneHud.UnreadCount + ")"
+                : "Celular";
+            Color oldBg = GUI.backgroundColor;
+            GUI.backgroundColor = new Color(0.20f, 0.55f, 0.85f);
+            if (GUI.Button(new Rect(x, y, w, h), phoneLabel, _buttonStyle))
+                PhoneHud.Toggle();
+            GUI.backgroundColor = oldBg;
         }
 
         private void DrawInfoPanel(Bootstrap boot, float s)
@@ -189,14 +199,14 @@ namespace GemeoDigital
 
             // Créditos + ajuda, rodapé
             string help = Application.isMobilePlatform
-                ? "Joystick move • arraste para olhar • botões trocam de cidade"
-                : "WASD + mouse • F voa • Shift acelera • 1-5 trocam de cidade • Esc solta o mouse";
+                ? "Joystick move • arraste para olhar • botão Celular abre os apps do jogo"
+                : "WASD + mouse • F voa • C abre o celular • Shift acelera • 1-5 cidades • Esc solta o mouse";
             GUI.Label(new Rect(10f * s, Screen.height - 44f * s,
                                Screen.width - 20f * s, 20f * s), help, _smallStyle);
             GUI.Label(new Rect(10f * s, Screen.height - 24f * s,
                                Screen.width - 20f * s, 20f * s),
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM • texturas ambientCG (CC0)  •  " +
-                      "Gêmeo Digital do Vale do Jiquiriçá v0.3", _smallStyle);
+                      "Vale Simulator v0.4", _smallStyle);
         }
 
         private void DrawJoystick(Bootstrap boot)

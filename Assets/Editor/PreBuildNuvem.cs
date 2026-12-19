@@ -13,16 +13,17 @@ namespace GemeoDigital.Editor
     /// identidade, orientacao, Android IL2CPP + ARM64, APIs e icone.
     ///
     /// ATENCAO - decisoes do Joao antes do primeiro envio a loja:
-    /// - Nome final do app (provisorio: "Vale do Jiquirica 3D").
-    /// - Bundle id (provisorio: com.joaopedro.valedojiquirica).
+    /// - Nome definitivo do app (definido pelo Joao em 19/12/2026): "Vale Simulator".
+    /// - Bundle id (provisorio: com.joaopedro.valesimulator; lancamento gratuito por APK/link, sem loja paga).
     ///   Depois que o app e publicado, o bundle id NUNCA pode mudar.
     /// </summary>
     public class PreBuildNuvem : IPreprocessBuildWithReport
     {
-        private const string NomeProduto = "Vale do Jiquirica 3D";
+        private const string NomeProduto = "Vale Simulator";
         private const string Empresa = "Joao Pedro Oliveira Silva";
-        private const string BundleId = "com.joaopedro.valedojiquirica";
-        private const string Versao = "0.3.1";
+        private const string BundleId = "com.joaopedro.valesimulator";
+        private const string Versao = "0.4.0";
+        private const int CodigoVersao = 4;
         private const string CenaPrincipal = "Assets/Scenes/Main.unity";
 
         public int callbackOrder { get { return 0; } }
@@ -52,6 +53,7 @@ namespace GemeoDigital.Editor
             {
                 PlayerSettings.SetApplicationIdentifier(
                     NamedBuildTarget.Android, BundleId);
+                PlayerSettings.Android.bundleVersionCode = CodigoVersao;
                 // Android 7 (API 24) para cima: cobre o Moto G60 e
                 // aparelhos da mesma epoca.
                 PlayerSettings.Android.minSdkVersion =

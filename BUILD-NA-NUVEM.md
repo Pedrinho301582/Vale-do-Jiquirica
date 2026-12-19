@@ -1,5 +1,7 @@
 # Build na nuvem — o jogo de verdade sem ter computador
 
+> Jogo: **Vale Simulator** (nome definitivo, 19/12/2026) — gêmeo digital das cidades do Vale do Jiquiriçá.
+
 João, este guia é para você fazer **tudo pelo celular** (Moto G60).
 A ideia: o GitHub empresta um computador na nuvem, de graça, que abre
 o Unity 6 lá dentro e gera o jogo pronto — o **APK** para instalar no
