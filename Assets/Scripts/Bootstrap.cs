@@ -368,7 +368,7 @@ namespace GemeoDigital
                 renderer.sharedMaterial = MaterialFactory.Cloud;
                 renderer.shadowCastingMode =
                     UnityEngine.Rendering.ShadowCastingMode.Off;
-                renderer.receiveShadow = false;
+                renderer.receiveShadows = false;
                 _clouds.Add(go.transform);
                 _cloudSpeeds.Add(1.2f + (float)rng.NextDouble() * 2.2f);
             }

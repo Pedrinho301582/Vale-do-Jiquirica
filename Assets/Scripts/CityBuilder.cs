@@ -1646,7 +1646,7 @@ namespace GemeoDigital
                 renderer.sharedMaterial = font.material;
                 renderer.shadowCastingMode =
                     UnityEngine.Rendering.ShadowCastingMode.Off;
-                renderer.receiveShadow = false;
+                renderer.receiveShadows = false;
             }
         }
 

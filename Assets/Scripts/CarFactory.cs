@@ -233,7 +233,7 @@ namespace GemeoDigital
             bodyRenderer.sharedMaterial = MaterialFactory.CarPaint;
             bodyRenderer.shadowCastingMode =
                 UnityEngine.Rendering.ShadowCastingMode.On;
-            bodyRenderer.receiveShadow = true;
+            bodyRenderer.receiveShadows = true;
 
             if (!moto)
             {
@@ -244,7 +244,7 @@ namespace GemeoDigital
                 glassRenderer.sharedMaterial = GlassMaterial;
                 glassRenderer.shadowCastingMode =
                     UnityEngine.Rendering.ShadowCastingMode.Off;
-                glassRenderer.receiveShadow = false;
+                glassRenderer.receiveShadows = false;
             }
 
             var visual = root.AddComponent<CarVisual>();

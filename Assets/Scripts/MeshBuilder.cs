@@ -352,7 +352,7 @@ namespace GemeoDigital
                 renderer.shadowCastingMode = castShadows
                     ? UnityEngine.Rendering.ShadowCastingMode.On
                     : UnityEngine.Rendering.ShadowCastingMode.Off;
-                renderer.receiveShadow = receiveShadows;
+                renderer.receiveShadows = receiveShadows;
             }
         }
     }
