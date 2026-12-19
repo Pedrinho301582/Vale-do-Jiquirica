@@ -4,12 +4,14 @@ using UnityEngine;
 namespace GemeoDigital
 {
     /// <summary>
-    /// Materiais PBR compartilhados do projeto inteiro (v0.3).
+    /// Materiais PBR compartilhados do projeto inteiro (v0.5).
     /// Poucos materiais = poucos draw calls no celular. Todos usam o
     /// shader próprio GemeoDigital/VertexColorPBR (Built-in RP,
     /// iluminação Standard com sombras de verdade): a cor por vértice
     /// multiplica a textura albedo CC0 do ambientCG (Resources/Textures),
-    /// com normal map e roughness onde há.
+    /// com normal map e roughness onde há. Valores calibrados para
+    /// color space Linear + grade ACES do shader (ver o topo do
+    /// VertexColorPBR.shader para o contrato de cor sRGB/linear).
     ///
     /// Texturas (ambientCG, licença CC0 1.0):
     ///   asphalt  = Asphalt031      concrete = Concrete034
@@ -59,7 +61,11 @@ namespace GemeoDigital
             if (tex != null)
             {
                 tex.wrapMode = TextureWrapMode.Repeat;
-                tex.anisoLevel = 4;
+                // Aniso 8: rua/chão em ângulo rasante (olhando a rua
+                // ao longe) continua nítido no Adreno 618 sem custar
+                // como o 16. Mip bias leve segura o detalhe.
+                tex.anisoLevel = 8;
+                tex.mipMapBias = -0.15f;
             }
             return tex;
         }
@@ -67,7 +73,8 @@ namespace GemeoDigital
         private static Material Get(string key, string albedo, string normal,
                                     string rough, float gloss, float metallic,
                                     Color tint, float emission = 0f,
-                                    bool twoSided = true, float bump = 1f)
+                                    bool twoSided = true, float bump = 1f,
+                                    float ripple = 0f)
         {
             Material mat;
             if (Cache.TryGetValue(key, out mat)) return mat;
@@ -94,6 +101,8 @@ namespace GemeoDigital
             if (mat.HasProperty("_EmissionStrength"))
                 mat.SetFloat("_EmissionStrength", emission);
             if (mat.HasProperty("_Cull")) mat.SetInt("_Cull", twoSided ? 0 : 2);
+            if (ripple > 0f && mat.HasProperty("_Ripple"))
+                mat.SetFloat("_Ripple", ripple);
             Cache[key] = mat;
             return mat;
         }
@@ -103,85 +112,98 @@ namespace GemeoDigital
         // Ruas e chão
         public static Material Asphalt
         {
+            // Gloss > 1 porque multiplica (1-roughness): sem isso o
+            // asfalto ficava fosco morto, sem o brilho de sol rasante.
             get { return Get("Asphalt", "asphalt", "asphaltN", "asphaltR",
-                             0.32f, 0f, new Color(0.92f, 0.92f, 0.94f)); }
+                             1.55f, 0f, new Color(0.98f, 0.98f, 1.0f),
+                             0f, true, 0.85f); }
         }
         /// <summary>Paralelepípedo claro e gasto das ruas residenciais.</summary>
         public static Material Cobble
         {
             get { return Get("Cobble", "cobble", "cobbleN", null,
-                             0.22f, 0f, new Color(1.05f, 1.0f, 0.92f)); }
+                             0.34f, 0f, new Color(1.03f, 0.99f, 0.92f),
+                             0f, true, 1.1f); }
         }
         public static Material Dirt
         {
             get { return Get("Dirt", "dirt", "dirtN", null,
-                             0.08f, 0f, new Color(1.02f, 0.98f, 0.92f)); }
+                             0.12f, 0f, new Color(1.02f, 0.98f, 0.92f)); }
         }
         public static Material Concrete
         {
             get { return Get("Concrete", "concrete", "concreteN", null,
-                             0.18f, 0f, new Color(1.0f, 0.99f, 0.96f)); }
+                             0.24f, 0f, new Color(1.0f, 0.99f, 0.96f)); }
         }
         public static Material TerrainGrass
         {
             get { return Get("TerrainGrass", "grass", "grassN", "grassR",
-                             0.10f, 0f, White, 0f, true, 0.6f); }
+                             0.50f, 0f, new Color(0.98f, 1.0f, 0.95f),
+                             0f, true, 0.55f); }
         }
         public static Material Water
         {
-            get { return Get("Water", null, null, null, 0.92f, 0.05f,
-                             new Color(0.75f, 0.9f, 1.0f)); }
+            // Água: dielétrica, smoothness altíssima (espelho do
+            // céu pelo ReflectionProbe) + ondulação procedural no
+            // shader (_Ripple) para o brilho do sol dançar.
+            get { return Get("Water", null, null, null, 0.95f, 0f,
+                             new Color(0.65f, 0.85f, 0.95f),
+                             0f, true, 1f, 1f); }
         }
 
         // Construções
         public static Material Plaster
         {
             get { return Get("Plaster", "plaster", "plasterN", null,
-                             0.16f, 0f, White, 0f, true, 0.7f); }
+                             0.20f, 0f, White, 0f, true, 0.65f); }
         }
         public static Material RoofTiles
         {
             get { return Get("RoofTiles", "tiles", "tilesN", "tilesR",
-                             0.38f, 0f, new Color(1.04f, 0.98f, 0.94f)); }
+                             1.15f, 0f, new Color(1.05f, 0.97f, 0.92f)); }
         }
         public static Material Bark
         {
             get { return Get("Bark", "bark", "barkN", null,
-                             0.10f, 0f, White); }
+                             0.12f, 0f, White); }
         }
 
         // Genéricos / carros
         /// <summary>Cor por vértice pura, fosco (detalhes, copas, fios).</summary>
         public static Material Plain
         {
-            get { return Get("Plain", null, null, null, 0.28f, 0f, White,
+            get { return Get("Plain", null, null, null, 0.32f, 0f, White,
                              0f, true); }
         }
         /// <summary>Compatibilidade com o código v0.1.</summary>
         public static Material VertexColor { get { return Plain; } }
 
-        /// <summary>Pintura de carro: brilho alto, metallic leve —
-        /// reflete o céu pelo ReflectionProbe.</summary>
+        /// <summary>Pintura de carro: verniz dielétrico (metallic
+        /// quase zero — metallic alto tinge o reflexo e mata o
+        /// difuso, vira "bala"), smoothness alta para o reflexo do
+        /// céu/probe e o ponto de brilho do sol.</summary>
         public static Material CarPaint
         {
-            get { return Get("CarPaint", null, null, null, 0.88f, 0.30f, White); }
+            get { return Get("CarPaint", null, null, null, 0.92f, 0.05f, White); }
         }
-        /// <summary>Vidro reflexivo (carro e vitrine).</summary>
+        /// <summary>Vidro opaco reflexivo (janela de prédio,
+        /// vitrine e fallback do vidro de carro): metallic alto =
+        /// espelho tingido do céu, como janela de dia vista da rua.</summary>
         public static Material Glass
         {
-            get { return Get("Glass", null, null, null, 0.95f, 0.55f,
-                             new Color(0.85f, 0.95f, 1.05f)); }
+            get { return Get("Glass", null, null, null, 0.96f, 0.85f,
+                             new Color(0.62f, 0.72f, 0.82f)); }
         }
         public static Material Wheel
         {
-            get { return Get("Wheel", null, null, null, 0.45f, 0.20f, White); }
+            get { return Get("Wheel", null, null, null, 0.50f, 0.25f, White); }
         }
         /// <summary>Janelas acesas, postes e faróis: a emissão é
         /// multiplicada pelo fator de noite global (0 dia, 1 noite).</summary>
         public static Material Emissive
         {
             get { return Get("Emissive", null, null, null, 0.40f, 0f, White,
-                             1.7f, true); }
+                             2.4f, true); }
         }
 
         // Capim alphaTest (textura procedural)
@@ -202,7 +224,12 @@ namespace GemeoDigital
                 _foliage.name = "Gemeo_Foliage";
                 _foliage.SetTexture("_MainTex", MakeGrassBladeTexture());
                 if (_foliage.HasProperty("_Cutoff"))
-                    _foliage.SetFloat("_Cutoff", 0.42f);
+                    _foliage.SetFloat("_Cutoff", 0.38f);
+                if (_foliage.HasProperty("_Glossiness"))
+                    _foliage.SetFloat("_Glossiness", 0.08f);
+                if (_foliage.HasProperty("_Color"))
+                    _foliage.SetColor("_Color",
+                        new Color(1.02f, 1.0f, 0.94f));
                 return _foliage;
             }
         }
@@ -224,10 +251,25 @@ namespace GemeoDigital
             }
         }
 
+        /// <summary>Cor da nuvem pela hora. Recebe sRGB (como o
+        /// Bootstrap autora) e entrega linear ao shader, cuja
+        /// propriedade _Color é Vector (sem conversão automática).</summary>
         public static void SetCloudTint(Color tint)
         {
             Material mat = Cloud;
-            if (mat.HasProperty("_Color")) mat.SetColor("_Color", tint);
+            if (!mat.HasProperty("_Color")) return;
+            Color linear = tint.linear;
+            mat.SetVector("_Color",
+                new Vector4(linear.r, linear.g, linear.b, tint.a));
+        }
+
+        /// <summary>Grade global da cena (exposição + saturação)
+        /// aplicado no finalcolor de todos os shaders próprios.
+        /// O Bootstrap ajusta pela hora real da Bahia.</summary>
+        public static void SetGrade(float exposure, float saturation)
+        {
+            Shader.SetGlobalFloat("_GemeoExposure", exposure);
+            Shader.SetGlobalFloat("_GemeoSaturation", saturation);
         }
 
         /// <summary>0 = dia (emissivos apagados), 1 = noite (acesos).</summary>
@@ -312,10 +354,13 @@ namespace GemeoDigital
                     float dx = (u - 0.5f) * 2f;
                     float dy = (v - 0.42f) * 2.6f;
                     float shape = 1f - (dx * dx + dy * dy);
-                    float density = Mathf.Clamp01(shape * 1.15f + (n - 0.5f) * 0.85f);
-                    float alpha = Mathf.Clamp01((density - 0.18f) * 2.4f) * 0.92f;
-                    float shade = 0.82f + 0.18f * v + (n - 0.5f) * 0.12f;
-                    pixels[y * size + x] = new Color(shade, shade, shade * 1.01f, alpha);
+                    float density = Mathf.Clamp01(shape * 1.25f + (n - 0.5f) * 0.95f);
+                    float alpha = Mathf.Clamp01((density - 0.16f) * 2.6f) * 0.94f;
+                    // Volume: base sombreada e azulada (luz do céu),
+                    // topo branco de sol; o ruído quebra a uniformidade.
+                    float shade = 0.68f + 0.34f * v + (n - 0.5f) * 0.16f;
+                    pixels[y * size + x] = new Color(
+                        shade * 0.97f, shade * 0.99f, shade * 1.05f, alpha);
                 }
             tex.SetPixels(pixels);
             tex.Apply(true);

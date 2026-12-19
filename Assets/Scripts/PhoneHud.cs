@@ -6,7 +6,7 @@ using UnityEngine;
 namespace GemeoDigital
 {
     /// <summary>
-    /// Celular dentro do jogo (v0.4), desenhado com OnGUI como o HUD.
+    /// Celular dentro do jogo (v0.5), desenhado com OnGUI como o HUD.
     /// Abre pelo botão "Celular" ou tecla C; o jogo continua rodando
     /// atrás (não trava). Apps próprios, sem marcas reais:
     /// Mapa (ruas reais do OSM da cidade atual + sua posição),
@@ -1173,7 +1173,7 @@ namespace GemeoDigital
             }
             y += 54f * s;
             GUI.Label(new Rect(body.x + 8f * s, y, body.width - 16f * s, 88f * s),
-                      "Vale Simulator v0.4\n" +
+                      "Vale Simulator v0.5\n" +
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM\n" +
                       "Apps próprios do jogo, sem marcas reais.",
                       _centerSmall);

@@ -7,13 +7,21 @@ using UnityEngine.Networking;
 namespace GemeoDigital
 {
     /// <summary>
-    /// Ponto de entrada do gêmeo digital (v0.4 "vida real no jogo"). Funciona mesmo abrindo
-    /// uma cena completamente vazia e apertando Play: cria câmera/
-    /// jogador, céu procedural com cúmulos, sol com sombras de verdade
-    /// seguindo a hora real da Bahia e acompanhando o jogador, ambiente
-    /// trilight, ReflectionProbe, névoa de horizonte, chão base da
-    /// região, HUD, tráfego e carrega a cidade atual (só uma por vez,
-    /// para rodar bem no celular) junto com o relevo SRTM dela.
+    /// Ponto de entrada do gêmeo digital (v0.5, salto visual).
+    /// Funciona mesmo abrindo uma cena completamente vazia e
+    /// apertando Play: cria câmera/jogador, céu próprio com cúmulos
+    /// (shader em Resources, nunca removido do build), sol com
+    /// sombras de verdade seguindo a hora real da Bahia e
+    /// acompanhando o jogador, ambiente trilight, ReflectionProbe,
+    /// névoa de horizonte, chão base da região, HUD, tráfego e
+    /// carrega a cidade atual (só uma por vez, para rodar bem no
+    /// celular) junto com o relevo SRTM dela.
+    ///
+    /// Cor (v0.5): tudo calibrado para color space Linear (forçado
+    /// pelo PreBuildNuvem — sem ProjectSettings.asset no repo, o
+    /// build caía no Gamma padrão e saía lavado). Cores autoradas
+    /// aqui em sRGB são convertidas com Srgb(); o grade ACES +
+    /// saturação dos shaders faz o papel de tone mapping barato.
     ///
     /// Pipeline: Built-in RP bem configurado (decisão da v0.3 — migrar
     /// para URP sem editor para validar arriscaria o primeiro Play;
@@ -71,6 +79,7 @@ namespace GemeoDigital
         private Light _sun;
         private Camera _camera;
         private Material _skyboxMaterial;
+        private bool _skyIsGradient; // céu próprio (Resources) vs Procedural
         private ReflectionProbe _probe;
         private float _poiTimer;
         private GameObject _christmasA;
@@ -165,51 +174,76 @@ namespace GemeoDigital
             Application.targetFrameRate = leve ? 30 : 60;
 
             // Sombras de verdade mesmo no Leve, mas curtas e baratas:
-            // mapa 1024, 1 cascata, alcance 90 m — o Adreno 618 do
-            // Moto G60 aguenta em 720p e a rua ganha profundidade.
+            // atlas 1536 (resolução explícita na luz, sem depender
+            // do mapeamento por plataforma), 2 cascatas, alcance
+            // 90 m — o Adreno 618 do Moto G60 aguenta a 30 fps e a
+            // rua ganha profundidade. Antes era Medium (512 no
+            // Android) numa cascata só: sombra borrada/blocada.
             QualitySettings.shadows = ShadowQuality.All;
             QualitySettings.shadowResolution = leve
-                ? ShadowResolution.Medium
-                : alta ? ShadowResolution.VeryHigh : ShadowResolution.High;
-            QualitySettings.shadowDistance = leve ? 90f : alta ? 260f : 160f;
-            QualitySettings.shadowCascades = leve ? 1 : alta ? 4 : 2;
+                ? ShadowResolution.High : ShadowResolution.VeryHigh;
+            QualitySettings.shadowDistance = leve ? 90f
+                : alta ? 260f : 170f;
+            QualitySettings.shadowCascades = leve ? 2 : alta ? 4 : 2;
+            QualitySettings.shadowCascade2Split = 0.22f;
             QualitySettings.shadowProjection = ShadowProjection.CloseFit;
-            QualitySettings.antiAliasing = leve ? 0 : alta ? 4 : 2;
+            QualitySettings.shadowNearPlaneOffset = 2.5f;
+            // MSAA 2x mesmo no Leve: sem ele, telhado/fio/poste
+            // serrilham feio a 810p. Em GPU tile-based (Adreno) o
+            // MSAA 2x em LDR custa bem menos que subir a resolução.
+            QualitySettings.antiAliasing = leve ? 2 : 4;
             QualitySettings.pixelLightCount = 1;
-            QualitySettings.anisotropicFiltering = leve
-                ? AnisotropicFiltering.Enable : AnisotropicFiltering.ForceEnable;
-            QualitySettings.lodBias = leve ? 0.8f : 1.2f;
+            QualitySettings.anisotropicFiltering =
+                AnisotropicFiltering.Enable;
+            QualitySettings.lodBias = leve ? 1.0f : 1.2f;
+            QualitySettings.maximumLODLevel = 0;
+            QualitySettings.globalTextureMipmapLimit = 0;
+            // Sem QualitySettings.asset no repo, não confiar no
+            // default do nível de qualidade que o build escolher:
+            QualitySettings.realtimeReflectionProbes = true;
+            QualitySettings.vSyncCount = 0;
+            QualitySettings.softParticles = false;
+            QualitySettings.streamingMipmapsActive = false;
 
             if (_camera != null)
             {
-                _camera.farClipPlane = leve ? 4200f : alta ? 12000f : 8000f;
-                // HDR liga o brilho do céu/sol e dos reflexos; no Leve
-                // fica desligado pelo custo no Moto G60.
+                _camera.farClipPlane = leve ? 4200f
+                    : alta ? 12000f : 8000f;
+                // HDR no Normal/Alta. No Leve fica LDR de propósito:
+                // o grade ACES nos shaders já faz o ombro dos
+                // brancos (céu/sol não estouram) e LDR + MSAA 2x
+                // gasta bem menos banda no Adreno 618 que FP16+MSAA.
                 _camera.allowHDR = !leve;
-                _camera.allowMSAA = !leve;
+                _camera.allowMSAA = true;
             }
             if (_sun != null)
             {
                 _sun.shadows = LightShadows.Soft;
-                _sun.shadowStrength = leve ? 0.82f : 0.92f;
+                _sun.shadowStrength = leve ? 0.90f : 0.94f;
+                _sun.shadowCustomResolution = leve ? 1536 : 2048;
             }
             if (_probe != null)
-                _probe.resolution = leve ? 64 : alta ? 256 : 128;
+                _probe.resolution = leve ? 128 : 256;
 
-            // Névoa de horizonte (linear: some no azul do céu)
+            // Névoa de horizonte (linear: some no azul do céu).
+            // Termina antes do far plane para o chão base fechar
+            // o horizonte sem corte visível.
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogStartDistance = leve ? 700f : alta ? 1800f : 1100f;
-            RenderSettings.fogEndDistance = leve ? 3900f : alta ? 10500f : 7200f;
+            RenderSettings.fogStartDistance = leve ? 650f
+                : alta ? 1600f : 1000f;
+            RenderSettings.fogEndDistance = leve ? 3600f
+                : alta ? 10000f : 6800f;
 
             if (_traffic != null)
                 _traffic.CarCount = leve ? 12 : alta ? 34 : 22;
 
             // No celular, limita a resolução de renderização:
-            // Leve 720p, Normal 900p, Alta nativa (Moto G60 é 1080p).
+            // Leve 810p + MSAA 2x (equilíbrio nitidez/30 fps no
+            // Moto G60 1080p), Normal 900p, Alta nativa.
             if (Application.isMobilePlatform && _nativeHeight > 0)
             {
-                int targetHeight = leve ? 720 : alta ? _nativeHeight : 900;
+                int targetHeight = leve ? 810 : alta ? _nativeHeight : 900;
                 if (targetHeight < _nativeHeight)
                 {
                     int targetWidth = Mathf.RoundToInt(
@@ -245,8 +279,12 @@ namespace GemeoDigital
             _camera.nearClipPlane = 0.3f;
             _camera.farClipPlane = 8000f;
             _camera.fieldOfView = 68f;
-            _camera.backgroundColor = new Color(0.45f, 0.68f, 0.94f);
+            _camera.backgroundColor = Srgb(0.62f, 0.78f, 0.94f);
             _camera.clearFlags = CameraClearFlags.Skybox;
+            _camera.allowMSAA = true;
+            // Sem pós-processamento: nada de textura de profundidade.
+            _camera.depthTextureMode =
+                UnityEngine.Rendering.DepthTextureMode.None;
             camGo.AddComponent<AudioListener>();
 
             Player = playerGo.AddComponent<PlayerController>();
@@ -264,36 +302,69 @@ namespace GemeoDigital
             _sun.type = LightType.Directional;
             _sun.shadows = LightShadows.Soft;
             _sun.shadowBias = 0.04f;
-            _sun.shadowNormalBias = 0.6f;
+            // Normal bias menor que o da v0.4 (0.6 vazava luz embaixo
+            // de beiral/carro e a sombra "descolava" do objeto).
+            _sun.shadowNormalBias = 0.35f;
             _sun.shadowNearPlane = 0.5f;
             RenderSettings.sun = _sun;
 
-            // Céu procedural do Built-in (disco do sol + gradiente).
-            // Se o shader não estiver no build, cai para a cor de fundo
-            // da câmera + nuvens (a cena nunca fica preta).
-            Shader skyShader = Shader.Find("Skybox/Procedural");
+            // Céu PRÓPRIO em Resources (SkyGradient): gradiente +
+            // disco do sol + entardecer dourado + estrelas, sempre
+            // presente no build. A v0.4 dependia de
+            // Shader.Find("Skybox/Procedural"), que o stripping
+            // removia (nenhuma cena/material o referenciava) e o
+            // céu virava cor chapada. O Procedural agora é só o
+            // segundo fallback (e também entrou nos Always Included
+            // Shaders pelo PreBuildNuvem).
+            Shader skyShader = Resources.Load<Shader>("Shaders/SkyGradient");
+            if (skyShader == null)
+                skyShader = Shader.Find("GemeoDigital/SkyGradient");
             if (skyShader != null)
             {
                 _skyboxMaterial = new Material(skyShader);
-                _skyboxMaterial.name = "CeuProcedural";
-                _skyboxMaterial.SetFloat("_SunSize", 0.045f);
-                _skyboxMaterial.SetFloat("_SunSizeConvergence", 6f);
-                _skyboxMaterial.SetFloat("_AtmosphereThickness", 0.85f);
-                _skyboxMaterial.SetFloat("_Exposure", 1.15f);
+                _skyboxMaterial.name = "CeuDoVale";
+                _skyIsGradient = true;
                 RenderSettings.skybox = _skyboxMaterial;
             }
             else
             {
-                Debug.LogWarning("[GemeoDigital] Skybox/Procedural não " +
-                    "encontrado; usando cor de fundo. Adicione-o em " +
-                    "Project Settings > Graphics > Always Included Shaders.");
+                Shader procedural = Shader.Find("Skybox/Procedural");
+                if (procedural != null)
+                {
+                    _skyboxMaterial = new Material(procedural);
+                    _skyboxMaterial.name = "CeuProcedural";
+                    _skyIsGradient = false;
+                    _skyboxMaterial.SetFloat("_SunSize", 0.045f);
+                    _skyboxMaterial.SetFloat("_SunSizeConvergence", 6f);
+                    _skyboxMaterial.SetFloat("_AtmosphereThickness", 0.85f);
+                    _skyboxMaterial.SetFloat("_Exposure", 1.15f);
+                    RenderSettings.skybox = _skyboxMaterial;
+                }
+                else
+                {
+                    // Último recurso: cor sólida do horizonte (a cena
+                    // nunca fica preta) + nuvens.
+                    Debug.LogWarning("[GemeoDigital] Nenhum shader de " +
+                        "céu encontrado; usando cor de fundo.");
+                    if (_camera != null)
+                        _camera.clearFlags = CameraClearFlags.SolidColor;
+                }
             }
 
-            // Ambiente trilight: céu azul, horizonte quente, chão verde
+            // Ambiente trilight (cores por hora no UpdateSun) e
+            // reflexo padrão vindo do céu, para objeto fora do
+            // alcance do ReflectionProbe não ficar sem reflexo.
             RenderSettings.ambientMode =
                 UnityEngine.Rendering.AmbientMode.Trilight;
             RenderSettings.ambientIntensity = 1.0f;
-            RenderSettings.reflectionIntensity = 0.85f;
+            RenderSettings.reflectionIntensity = 1.0f;
+            RenderSettings.defaultReflectionMode =
+                UnityEngine.Rendering.DefaultReflectionMode.Skybox;
+            RenderSettings.defaultReflectionResolution = 128;
+
+            // Grade seguro já no primeiro frame (o UpdateSun refina
+            // pela hora real logo em seguida).
+            MaterialFactory.SetGrade(1.06f, 1.08f);
         }
 
         private void CreateReflectionProbe()
@@ -311,7 +382,7 @@ namespace GemeoDigital
             _probe.hdr = true;
             _probe.size = new Vector3(900f, 500f, 900f);
             _probe.center = Vector3.zero;
-            _probe.intensity = 0.85f;
+            _probe.intensity = 1.0f;
             _probe.nearClipPlane = 1f;
             _probe.farClipPlane = 6000f;
         }
@@ -330,17 +401,22 @@ namespace GemeoDigital
             var rng = new System.Random(20261218);
             var cloudRoot = new GameObject("Nuvens");
             cloudRoot.transform.SetParent(transform, false);
-            const int cloudCount = 42;
+            const int cloudCount = 46;
             for (int i = 0; i < cloudCount; i++)
             {
                 float angle = (float)rng.NextDouble() * Mathf.PI * 2f;
-                float radius = 900f + (float)rng.NextDouble() * 2600f;
-                float height = 340f + (float)rng.NextDouble() * 320f;
-                float width = 420f + (float)rng.NextDouble() * 620f;
+                float radius = 750f + (float)rng.NextDouble() * 2450f;
+                float height = 320f + (float)rng.NextDouble() * 340f;
+                float width = 380f + (float)rng.NextDouble() * 640f;
 
                 var builder = new MeshBuilder();
-                float alpha = 0.55f + (float)rng.NextDouble() * 0.45f;
-                Color tint = new Color(1f, 1f, 1f, alpha);
+                float alpha = 0.50f + (float)rng.NextDouble() * 0.45f;
+                // Variação por nuvem (sRGB, o shader converte):
+                // umas mais brancas, outras levemente quentes/cinzas.
+                float shade = 0.90f + (float)rng.NextDouble() * 0.12f;
+                float warm = (float)rng.NextDouble() * 0.05f;
+                Color tint = new Color(shade, shade - warm * 0.4f,
+                                       shade - warm, alpha);
                 builder.AddQuadUv(
                     new Vector3(-0.5f, -0.22f, 0f), new Vector3(0.5f, -0.22f, 0f),
                     new Vector3(0.5f, 0.22f, 0f), new Vector3(-0.5f, 0.22f, 0f),
@@ -357,12 +433,26 @@ namespace GemeoDigital
                     new Vector2(0.15f, 0.1f), new Vector2(0.85f, 0.1f),
                     new Vector2(0.85f, 0.95f), new Vector2(0.15f, 0.95f));
 
+                // terceira bolha menor, deslocada (silhueta menos
+                // "retângulo com textura", mais cúmulo de verdade)
+                float puffX = ((float)rng.NextDouble() - 0.5f) * 0.36f;
+                builder.AddQuadUv(
+                    new Vector3(puffX - 0.20f, 0.22f, 0.04f),
+                    new Vector3(puffX + 0.20f, 0.22f, 0.04f),
+                    new Vector3(puffX + 0.20f, 0.52f, 0.04f),
+                    new Vector3(puffX - 0.20f, 0.52f, 0.04f),
+                    tint, Vector3.back,
+                    new Vector2(0.25f, 0.2f), new Vector2(0.75f, 0.2f),
+                    new Vector2(0.75f, 0.9f), new Vector2(0.25f, 0.9f));
+
                 var go = new GameObject("Cumulo_" + i);
                 go.transform.SetParent(cloudRoot.transform, false);
                 go.transform.position = new Vector3(
                     Mathf.Cos(angle) * radius, height,
                     Mathf.Sin(angle) * radius);
-                go.transform.localScale = new Vector3(width, width, 1f);
+                float squash = 0.82f + (float)rng.NextDouble() * 0.25f;
+                go.transform.localScale =
+                    new Vector3(width, width * squash, 1f);
                 go.AddComponent<MeshFilter>().sharedMesh = builder.Finish()[0];
                 MeshRenderer renderer = go.AddComponent<MeshRenderer>();
                 renderer.sharedMaterial = MaterialFactory.Cloud;
@@ -414,7 +504,7 @@ namespace GemeoDigital
                 center + new Vector3(half, 0, -half),
                 center + new Vector3(half, 0, half),
                 center + new Vector3(-half, 0, half),
-                new Color(0.55f, 0.72f, 0.45f), Vector3.up,
+                new Color(0.62f, 0.78f, 0.50f), Vector3.up,
                 new Vector2(-half, -half) * 0.02f,
                 new Vector2(half, -half) * 0.02f,
                 new Vector2(half, half) * 0.02f,
@@ -604,80 +694,167 @@ namespace GemeoDigital
                 ? 1f - Mathf.Clamp01(elevation / 38f) : 0f;
             float nightFactor = 1f - Mathf.Clamp01(sunAmount * 2.2f);
 
+            Quaternion sunRotation = Quaternion.Euler(
+                Mathf.Max(elevation, 3f), azimuth, 0f);
+            Vector3 sunDir = sunRotation * Vector3.back; // p/ o sol
+
+            // Grade pela hora: meio-dia limpo, entardecer mais
+            // saturado/exposto, noite contida.
+            float exposure = Mathf.Lerp(
+                Mathf.Lerp(1.06f, 1.12f, golden), 0.95f, nightFactor);
+            float saturation = Mathf.Lerp(
+                Mathf.Lerp(1.08f, 1.15f, golden), 1.02f, nightFactor);
+            MaterialFactory.SetGrade(exposure, saturation);
+
             if (_sun != null)
             {
-                _sun.transform.rotation = Quaternion.Euler(
-                    Mathf.Max(elevation, 3f), azimuth, 0f);
+                _sun.transform.rotation = sunRotation;
                 // A luz acompanha o jogador (sombras sempre por perto)
                 if (Player != null)
                     _sun.transform.position = Player.transform.position +
                                               Vector3.up * 120f;
+                // Calibrado p/ Linear + ACES: ~2.15 ao meio-dia
+                // (antes 1.45 em Gamma, que em Linear lavava tudo),
+                // dourado e mais fraco no entardecer, lua à noite.
                 _sun.intensity = isDay
-                    ? Mathf.Lerp(0.55f, 1.45f, sunAmount) : 0.10f;
-                _sun.color = Color.Lerp(new Color(1f, 0.58f, 0.32f),
-                                        new Color(1f, 0.97f, 0.90f),
-                                        1f - golden);
-                if (!isDay) _sun.color = new Color(0.55f, 0.65f, 0.90f);
+                    ? Mathf.Lerp(0.45f, 2.15f, Mathf.Pow(sunAmount, 0.75f))
+                    : 0.14f;
+                _sun.color = isDay
+                    ? Color.Lerp(Srgb(1f, 0.60f, 0.34f),
+                                 Srgb(1f, 0.98f, 0.94f), 1f - golden)
+                    : Srgb(0.55f, 0.65f, 0.90f);
             }
 
-            // Céu azul vivo de meio-dia, dourado no entardecer
-            Color skyTint = !isDay
-                ? new Color(0.10f, 0.14f, 0.28f)
-                : Color.Lerp(new Color(0.98f, 0.72f, 0.52f),
-                             new Color(0.42f, 0.66f, 0.98f), 1f - golden);
-            Color groundTint = !isDay
-                ? new Color(0.08f, 0.10f, 0.14f)
-                : Color.Lerp(new Color(0.55f, 0.42f, 0.30f),
-                             new Color(0.42f, 0.52f, 0.38f), 1f - golden);
-            if (_skyboxMaterial != null)
+            // Céu: azul vivo de meio-dia, dourado no entardecer,
+            // azul-noite com estrelas. Cores autoradas em sRGB e
+            // entregues em linear (propriedades Vector do shader).
+            Color zenith = MixDayGoldenNight(
+                Srgb(0.20f, 0.42f, 0.84f), Srgb(0.20f, 0.34f, 0.66f),
+                Srgb(0.015f, 0.03f, 0.08f), golden, nightFactor);
+            Color horizon = MixDayGoldenNight(
+                Srgb(0.62f, 0.78f, 0.94f), Srgb(1.0f, 0.58f, 0.30f),
+                Srgb(0.05f, 0.08f, 0.16f), golden, nightFactor);
+            Color ground = MixDayGoldenNight(
+                Srgb(0.36f, 0.44f, 0.34f), Srgb(0.40f, 0.32f, 0.24f),
+                Srgb(0.02f, 0.03f, 0.03f), golden, nightFactor);
+            if (_skyboxMaterial != null && _skyIsGradient)
             {
-                _skyboxMaterial.SetColor("_SkyTint", skyTint);
-                _skyboxMaterial.SetColor("_GroundColor", groundTint);
+                _skyboxMaterial.SetVector("_ZenithColor", Vec(zenith));
+                _skyboxMaterial.SetVector("_HorizonColor", Vec(horizon));
+                _skyboxMaterial.SetVector("_GroundColor", Vec(ground));
+                Color sunDisc = (isDay
+                    ? Color.Lerp(Srgb(1f, 0.45f, 0.18f),
+                                 Srgb(1f, 0.95f, 0.88f), 1f - golden)
+                    : Srgb(0.70f, 0.80f, 1.0f)) * (isDay ? 6f : 0.8f);
+                _skyboxMaterial.SetVector("_SunColor", Vec(sunDisc));
+                _skyboxMaterial.SetVector("_SunDirection",
+                    new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
+                _skyboxMaterial.SetFloat("_StarAmount", nightFactor);
+            }
+            else if (_skyboxMaterial != null)
+            {
+                // Fallback Skybox/Procedural (só se o céu próprio faltar)
+                _skyboxMaterial.SetColor("_SkyTint", zenith);
+                _skyboxMaterial.SetColor("_GroundColor", ground);
                 _skyboxMaterial.SetFloat("_Exposure",
                     isDay ? Mathf.Lerp(0.85f, 1.25f, sunAmount) : 0.35f);
                 _skyboxMaterial.SetFloat("_AtmosphereThickness",
                     isDay ? Mathf.Lerp(1.6f, 0.75f, sunAmount) : 0.4f);
             }
             if (_camera != null)
-                _camera.backgroundColor = skyTint;
+                _camera.backgroundColor =
+                    GradeColor(horizon, exposure, saturation);
 
-            // Ambiente trilight + névoa combinando com o horizonte
-            RenderSettings.ambientSkyColor = Color.Lerp(
-                new Color(0.10f, 0.13f, 0.22f),
-                new Color(0.55f, 0.70f, 0.95f), sunAmount);
-            RenderSettings.ambientEquatorColor = Color.Lerp(
-                new Color(0.12f, 0.13f, 0.18f),
-                Color.Lerp(new Color(0.85f, 0.62f, 0.45f),
-                           new Color(0.72f, 0.78f, 0.84f), 1f - golden),
-                sunAmount);
-            RenderSettings.ambientGroundColor = Color.Lerp(
-                new Color(0.07f, 0.09f, 0.10f),
-                new Color(0.38f, 0.46f, 0.32f), sunAmount);
-            RenderSettings.fogColor = Color.Lerp(
-                new Color(0.07f, 0.09f, 0.16f),
-                Color.Lerp(new Color(0.96f, 0.70f, 0.50f),
-                           new Color(0.68f, 0.80f, 0.94f), 1f - golden),
-                Mathf.Max(sunAmount, 0.12f));
-            RenderSettings.reflectionIntensity = isDay ? 0.85f : 0.35f;
+            // Ambiente trilight em linear: céu azul de preenchimento
+            // (sombra azulada, como na vida real), horizonte quente,
+            // chão verde. Bem mais contido que os valores Gamma da
+            // v0.4, que em Linear estourariam o preenchimento.
+            RenderSettings.ambientSkyColor = MixDayGoldenNight(
+                Srgb(0.46f, 0.58f, 0.80f), Srgb(0.38f, 0.44f, 0.66f),
+                Srgb(0.10f, 0.14f, 0.24f), golden, nightFactor);
+            RenderSettings.ambientEquatorColor = MixDayGoldenNight(
+                Srgb(0.55f, 0.57f, 0.59f), Srgb(0.72f, 0.55f, 0.42f),
+                Srgb(0.08f, 0.10f, 0.15f), golden, nightFactor);
+            RenderSettings.ambientGroundColor = MixDayGoldenNight(
+                Srgb(0.38f, 0.44f, 0.32f), Srgb(0.40f, 0.34f, 0.26f),
+                Srgb(0.05f, 0.06f, 0.07f), golden, nightFactor);
+            RenderSettings.ambientIntensity = 1.0f;
 
-            // Nuvens: brancas ao meio-dia, douradas/rosadas no pôr do sol
-            Color cloudTint = !isDay
-                ? new Color(0.16f, 0.19f, 0.30f, 0.9f)
-                : Color.Lerp(new Color(1.05f, 0.72f, 0.55f, 0.95f),
-                             new Color(1.04f, 1.02f, 1.0f, 0.95f),
-                             1f - golden);
+            // Névoa = cor do horizonte já graduada, para o morro
+            // longe sumir exatamente na cor do céu (a névoa é
+            // aplicada depois do grade nos shaders).
+            Color fogBase = MixDayGoldenNight(
+                Srgb(0.64f, 0.78f, 0.93f), Srgb(0.98f, 0.66f, 0.44f),
+                Srgb(0.04f, 0.06f, 0.11f), golden, nightFactor);
+            RenderSettings.fogColor =
+                GradeColor(fogBase, exposure, saturation);
+            RenderSettings.reflectionIntensity = Mathf.Lerp(
+                Mathf.Lerp(1.0f, 0.9f, golden), 0.4f, nightFactor);
+
+            // Nuvens: brancas ao meio-dia, douradas/rosadas no pôr
+            // do sol (sRGB aqui; SetCloudTint converte p/ linear).
+            Color cloudTint = MixDayGoldenNight(
+                new Color(1.03f, 1.01f, 0.99f),
+                new Color(1.06f, 0.66f, 0.48f),
+                new Color(0.16f, 0.20f, 0.32f), golden, nightFactor);
+            cloudTint.a = 0.95f;
             MaterialFactory.SetCloudTint(cloudTint);
 
             // Janelas/postes/faróis acendem à noite
             MaterialFactory.SetNightFactor(nightFactor);
 
             // Compatibilidade com o shader antigo (fallback)
-            Vector3 sunDir = Quaternion.Euler(Mathf.Max(elevation, 3f),
-                                              azimuth, 0f) * Vector3.back;
             MaterialFactory.SetSun(sunDir,
-                isDay ? _sun.color * _sun.intensity
-                      : new Color(0.10f, 0.12f, 0.20f),
+                _sun != null ? _sun.color * _sun.intensity
+                             : new Color(0.02f, 0.03f, 0.06f),
                 RenderSettings.ambientSkyColor * 0.7f);
+        }
+
+        // ---------------- cor (sRGB autorado -> linear) ----------------
+
+        /// <summary>Cor autorada em sRGB, entregue em linear (o
+        /// pipeline é Linear; Color cru seria lido como linear e
+        /// sairia lavado/brilhante demais).</summary>
+        private static Color Srgb(float r, float g, float b)
+        {
+            return new Color(r, g, b).linear;
+        }
+
+        private static Color MixDayGoldenNight(Color day, Color golden,
+                                               Color night,
+                                               float goldenAmount,
+                                               float nightFactor)
+        {
+            return Color.Lerp(
+                Color.Lerp(day, golden, goldenAmount), night, nightFactor);
+        }
+
+        private static Vector4 Vec(Color c)
+        {
+            return new Vector4(c.r, c.g, c.b, 1f);
+        }
+
+        /// <summary>Mesmo grade dos shaders (exposição + ACES +
+        /// saturação), para cores que não passam por shader próprio
+        /// (névoa, fundo da câmera) casarem com o céu graduado.</summary>
+        private static Color GradeColor(Color linear, float exposure,
+                                        float saturation)
+        {
+            float r = Aces(linear.r * exposure);
+            float g = Aces(linear.g * exposure);
+            float b = Aces(linear.b * exposure);
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            return new Color(
+                Mathf.Clamp01(Mathf.Lerp(lum, r, saturation)),
+                Mathf.Clamp01(Mathf.Lerp(lum, g, saturation)),
+                Mathf.Clamp01(Mathf.Lerp(lum, b, saturation)));
+        }
+
+        private static float Aces(float x)
+        {
+            return Mathf.Clamp01(
+                (x * (2.51f * x + 0.03f)) /
+                (x * (2.43f * x + 0.59f) + 0.14f));
         }
 
         private void UpdateNearestPoi()

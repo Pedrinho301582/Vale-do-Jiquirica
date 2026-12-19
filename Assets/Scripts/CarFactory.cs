@@ -62,7 +62,7 @@ namespace GemeoDigital
     }
 
     /// <summary>
-    /// Veículos procedurais bem detalhados (v0.4 "vida real"), gerados
+    /// Veículos procedurais bem detalhados (v0.5 "salto visual"), gerados
     /// em código próprio, sem assets, marcas ou logos de terceiros.
     /// O estilo geral é o dos veículos comuns do interior baiano
     /// (hatch/sedã/picape/SUV/van/ônibus/moto de rua), modelado à mão
@@ -77,9 +77,11 @@ namespace GemeoDigital
     ///
     /// Performance (Moto G60, modo Leve): meshes compartilhadas em
     /// cache por tipo/cor e poucos renderers por veículo em movimento
-    /// (carroceria+interior numa mesh só, vidros, 4 rodas, luzes,
-    /// freio e 2 setas = 10; moto = 7; ônibus escolar = 13, mas só
-    /// há 1-2 por cidade). Frente do veículo = +Z, chão em y=0.
+    /// (carroceria+interior numa mesh só, vidros+sombra de contato,
+    /// 4 rodas, luzes, freio e 2 setas = 10; moto = 8; ônibus escolar
+    /// = 13, mas só há 1-2 por cidade). A sombra de contato barata
+    /// (elipse com alpha por vértice) vai na mesh transparente dos
+    /// vidros: zero draw call extra. Frente do veículo = +Z, chão y=0.
     /// </summary>
     public static class CarFactory
     {
@@ -135,18 +137,20 @@ namespace GemeoDigital
             new Color(0.78f, 0.79f, 0.80f), // prata
             new Color(0.45f, 0.46f, 0.48f), // cinza
             new Color(0.08f, 0.08f, 0.09f), // preto
-            new Color(0.72f, 0.10f, 0.10f), // vermelho
-            new Color(0.12f, 0.28f, 0.62f), // azul
-            new Color(0.82f, 0.74f, 0.60f), // bege
-            new Color(0.16f, 0.42f, 0.28f), // verde
-            new Color(0.85f, 0.45f, 0.12f), // laranja
-            new Color(0.35f, 0.55f, 0.75f), // azul claro
-            new Color(0.55f, 0.12f, 0.22f), // vinho
-            new Color(0.20f, 0.22f, 0.38f), // azul-marinho
+            new Color(0.82f, 0.08f, 0.09f), // vermelho vivo
+            new Color(0.08f, 0.30f, 0.78f), // azul vivo
+            new Color(0.98f, 0.76f, 0.10f), // amarelo
+            new Color(0.10f, 0.50f, 0.30f), // verde
+            new Color(0.94f, 0.44f, 0.10f), // laranja
+            new Color(0.22f, 0.56f, 0.88f), // azul claro
+            new Color(0.62f, 0.10f, 0.24f), // vinho
+            new Color(0.14f, 0.18f, 0.42f), // azul-marinho
         };
 
         private static readonly Color DarkTrim = new Color(0.12f, 0.12f, 0.13f);
-        private static readonly Color GlassColor = new Color(0.16f, 0.26f, 0.36f, 0.52f);
+        // Vidro escuro reflexivo (v0.5): interior aparece de leve,
+        // como insulfilm de verdade, sem virar aquario.
+        private static readonly Color GlassColor = new Color(0.07f, 0.13f, 0.20f, 0.62f);
         private static readonly Color Headlight = new Color(0.92f, 0.95f, 0.98f);
         private static readonly Color Taillight = new Color(0.72f, 0.08f, 0.09f);
         private static readonly Color Plate = new Color(0.94f, 0.94f, 0.96f);
@@ -197,10 +201,12 @@ namespace GemeoDigital
             return Assemble(type, paint, streetView, dynamicLights, null);
         }
 
-        public static GameObject CreateMotorcycle(int colorIndex)
+        public static GameObject CreateMotorcycle(int colorIndex,
+                                                  bool withRider = true)
         {
             Color paint = PaintColors[Mathf.Abs(colorIndex) % PaintColors.Length];
-            return Assemble(CarType.Motorcycle, paint, false, true, null);
+            return Assemble(CarType.Motorcycle, paint, false, true, null,
+                            withRider);
         }
 
         /// <summary>Ônibus escolar amarelo da prefeitura da cidade atual,
@@ -214,7 +220,8 @@ namespace GemeoDigital
         }
 
         private static GameObject Assemble(CarType type, Color paint, bool streetView,
-                                           bool dynamicLights, string schoolCity)
+                                           bool dynamicLights, string schoolCity,
+                                           bool withRider = true)
         {
             Dimensions d = Dims(type);
             bool moto = type == CarType.Motorcycle;
@@ -228,15 +235,16 @@ namespace GemeoDigital
             var body = new GameObject("Carroceria");
             body.transform.SetParent(root.transform, false);
             body.AddComponent<MeshFilter>().sharedMesh =
-                GetBodyMesh(type, paint, streetView, dynamicLights);
+                GetBodyMesh(type, paint, streetView,
+                            moto ? withRider : dynamicLights);
             MeshRenderer bodyRenderer = body.AddComponent<MeshRenderer>();
             bodyRenderer.sharedMaterial = MaterialFactory.CarPaint;
             bodyRenderer.shadowCastingMode =
                 UnityEngine.Rendering.ShadowCastingMode.On;
             bodyRenderer.receiveShadows = true;
 
-            if (!moto)
             {
+                // Vidros + sombra de contato (moto: so a sombra)
                 var glass = new GameObject("Vidros");
                 glass.transform.SetParent(root.transform, false);
                 glass.AddComponent<MeshFilter>().sharedMesh = GetGlassMesh(type);
@@ -428,7 +436,7 @@ namespace GemeoDigital
 
         private static Mesh GetLightsMesh(CarType type)
         {
-            string key = "lights2_" + type;
+            string key = "lights3_" + type;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             Dimensions d = Dims(type);
@@ -468,6 +476,10 @@ namespace GemeoDigital
                         b.AddDisc(new Vector3(sx * halfW * 0.72f, 0.40f, halfL + 0.045f),
                                   Vector3.right, Vector3.down, 0.07f, 10,
                                   new Color(1.0f, 0.92f, 0.70f)); // neblina
+                    b.AddBox(new Vector3(sx * halfW * 0.90f, d.BeltY - 0.20f,
+                                         halfL + 0.02f),
+                             new Vector3(0.13f, 0.12f, 0.03f),
+                             new Color(0.98f, 0.62f, 0.12f)); // seta
                 }
             }
             Mesh mesh = b.Finish()[0];
@@ -534,13 +546,13 @@ namespace GemeoDigital
         private static Mesh GetBodyMesh(CarType type, Color paint, bool streetView,
                                         bool withDriver)
         {
-            string key = "body2_" + type + "_" + paint + "_" + streetView +
+            string key = "body3_" + type + "_" + paint + "_" + streetView +
                          "_" + withDriver;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             var b = new MeshBuilder();
             if (type == CarType.Motorcycle)
-                BuildMotorcycleBody(b, paint, SeedOf(paint, type));
+                BuildMotorcycleBody(b, paint, SeedOf(paint, type), withDriver);
             else
                 BuildCarBody(b, type, paint, streetView, withDriver);
             Mesh mesh = b.Finish()[0];
@@ -572,9 +584,17 @@ namespace GemeoDigital
                 b.AddBox(new Vector3(sx * (halfW - 0.015f), bodyBottom + 0.07f, 0),
                          new Vector3(0.05f, 0.16f, d.Length * 0.80f), DarkTrim);
                 if (!boxy)
+                {
                     b.AddBox(new Vector3(sx * (halfW + 0.004f), d.BeltY - 0.34f, 0),
                              new Vector3(0.016f, 0.055f, d.Length * 0.72f),
                              paint * 1.12f);
+                    // vinco de porta inclinado (reflexo na lateral)
+                    b.AddBeam(new Vector3(sx * (halfW + 0.006f), d.BeltY - 0.52f,
+                                          halfL * 0.55f),
+                              new Vector3(sx * (halfW + 0.006f), d.BeltY - 0.40f,
+                                          -halfL * 0.55f),
+                              0.016f, paintDark, 5);
+                }
             }
 
             // Para-lamas arredondados + caixa de roda escura + para-barros
@@ -639,6 +659,15 @@ namespace GemeoDigital
                              new Vector3(d.Width * 0.96f, 0.50f, 0.10f), paint);
                     b.AddBox(new Vector3(0, d.BeltY + 0.10f, -halfL - 0.005f),
                              new Vector3(0.34f, 0.06f, 0.03f), DarkTrim);
+                    // Santo-antonio cromado atras da cabine
+                    float barZ = d.CabinZ - d.CabinLength * 0.58f;
+                    foreach (float sx in new[] { -1f, 1f })
+                        b.AddBeam(new Vector3(sx * halfW * 0.82f, d.BeltY + 0.18f, barZ),
+                                  new Vector3(sx * halfW * 0.82f, d.RoofY - 0.10f, barZ - 0.12f),
+                                  0.035f, Chrome, 7);
+                    b.AddBeam(new Vector3(-halfW * 0.82f, d.RoofY - 0.10f, barZ - 0.12f),
+                              new Vector3(halfW * 0.82f, d.RoofY - 0.10f, barZ - 0.12f),
+                              0.035f, Chrome, 7);
                 }
                 else
                 {
@@ -680,6 +709,12 @@ namespace GemeoDigital
                                      new Vector3(0.014f, 0.07f, 0.34f),
                                      i % 2 == 0 ? Plate : Taillight);
                     }
+                    // Placa PARE lateral (lado do motorista)
+                    b.AddDisc(new Vector3(-halfW - 0.06f, 1.85f, halfL - 1.35f),
+                              Vector3.forward, Vector3.up, 0.34f, 8, Plate);
+                    b.AddDisc(new Vector3(-halfW - 0.085f, 1.85f, halfL - 1.35f),
+                              Vector3.forward, Vector3.up, 0.30f, 8,
+                              Taillight);
                     // Vão escuro da porta + degraus (aparece ao abrir)
                     b.AddBox(new Vector3(halfW - 0.10f, 1.22f, halfL - 1.32f),
                              new Vector3(0.22f, 1.88f, 0.92f),
@@ -1181,7 +1216,8 @@ namespace GemeoDigital
 
         // ---------------- moto com piloto ----------------
 
-        private static void BuildMotorcycleBody(MeshBuilder b, Color paint, int seed)
+        private static void BuildMotorcycleBody(MeshBuilder b, Color paint,
+                                                int seed, bool withRider)
         {
             Dimensions d = Dims(CarType.Motorcycle);
             float halfL = d.Length * 0.5f;
@@ -1260,7 +1296,22 @@ namespace GemeoDigital
                 b.AddBox(new Vector3(sx * 0.20f, 0.78f, -halfL + 0.06f),
                          new Vector3(0.09f, 0.07f, 0.06f), Amber);
 
-            AddRider(b, paint, seed, frontZ);
+            if (withRider)
+            {
+                AddRider(b, paint, seed, frontZ);
+            }
+            else
+            {
+                // Estacionada: pezinho lateral + capacete no guidao
+                b.AddBeam(new Vector3(-0.10f, 0.42f, -0.05f),
+                          new Vector3(-0.34f, 0.02f, -0.16f),
+                          0.022f, DarkTrim, 5);
+                b.AddSphere(new Vector3(0.30f, 1.02f, frontZ - 0.50f),
+                            0.145f, 10, 7, paint);
+                b.AddBox(new Vector3(0.30f, 1.03f, frontZ - 0.38f),
+                         new Vector3(0.20f, 0.08f, 0.06f),
+                         new Color(0.10f, 0.14f, 0.20f));
+            }
         }
 
         private static void AddRider(MeshBuilder b, Color paint, int seed, float frontZ)
@@ -1308,7 +1359,7 @@ namespace GemeoDigital
 
         private static Mesh GetGlassMesh(CarType type)
         {
-            string key = "glass2_" + type;
+            string key = "glass3_" + type;
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
             Dimensions d = Dims(type);
@@ -1318,7 +1369,37 @@ namespace GemeoDigital
             float halfW = d.Width * 0.5f;
             float halfL = d.Length * 0.5f;
 
-            if (!boxy)
+            // Sombra de contato barata (v0.5): elipse escura com alpha
+            // sumindo na borda, na mesma mesh transparente dos vidros.
+            // Ancora o veiculo no chao mesmo fora do alcance da sombra
+            // dinamica (90 m no Leve).
+            {
+                const int shadowSegs = 18;
+                float rx = halfW * 1.18f, rz = halfL * 1.06f;
+                var centerColor = new Color(0.02f, 0.02f, 0.03f, 0.58f);
+                var rimColor = new Color(0.02f, 0.02f, 0.03f, 0.0f);
+                Vector3 shadowCenter = new Vector3(0f, 0.02f, 0f);
+                for (int i = 0; i < shadowSegs; i++)
+                {
+                    float a0 = i * Mathf.PI * 2f / shadowSegs;
+                    float a1 = (i + 1) * Mathf.PI * 2f / shadowSegs;
+                    Vector3 p0 = new Vector3(Mathf.Cos(a0) * rx, 0.02f,
+                                             Mathf.Sin(a0) * rz);
+                    Vector3 p1 = new Vector3(Mathf.Cos(a1) * rx, 0.02f,
+                                             Mathf.Sin(a1) * rz);
+                    b.AddTriangleShaded(shadowCenter, p1, p0,
+                                        centerColor, rimColor, rimColor,
+                                        Vector3.up, Vector3.up, Vector3.up,
+                                        Vector2.zero, Vector2.zero,
+                                        Vector2.zero);
+                }
+            }
+
+            if (type == CarType.Motorcycle)
+            {
+                // moto nao tem vidro: a mesh e so a sombra de contato
+            }
+            else if (!boxy)
             {
                 float frontZ = d.CabinZ + d.CabinLength * 0.5f;
                 float rearZ = d.CabinZ - d.CabinLength * 0.5f;
@@ -1404,13 +1485,13 @@ namespace GemeoDigital
 
         private static Mesh GetWheelMesh(float radius, float width)
         {
-            string key = "wheel2_" + radius.ToString("F2") + "_" +
+            string key = "wheel3_" + radius.ToString("F2") + "_" +
                          width.ToString("F2");
             Mesh cached;
             if (MeshCache.TryGetValue(key, out cached)) return cached;
 
             var b = new MeshBuilder();
-            const int segments = 16;
+            const int segments = 20;
             for (int i = 0; i < segments; i++)
             {
                 float a0 = i * Mathf.PI * 2f / segments;

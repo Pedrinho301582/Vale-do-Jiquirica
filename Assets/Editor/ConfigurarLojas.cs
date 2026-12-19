@@ -20,8 +20,8 @@ namespace GemeoDigital.Editor
         private const string NomeProduto = "Vale Simulator";
         private const string Empresa = "Joao Pedro Oliveira Silva";
         private const string BundleId = "com.joaopedro.valesimulator";
-        private const string Versao = "0.4.0";
-        private const int CodigoVersao = 4;
+        private const string Versao = "0.5.0";
+        private const int CodigoVersao = 5;
 
         [MenuItem("Vale Simulator/Configurar para as lojas")]
         public static void Configurar()
@@ -32,6 +32,13 @@ namespace GemeoDigital.Editor
             PlayerSettings.bundleVersion = Versao;
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, BundleId);
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.iOS, BundleId);
+
+            // Visual v0.5 (mesma forca do PreBuildNuvem): color
+            // space Linear, Android Vulkan+GLES3, Always Included
+            // Shaders e nevoa linear garantida no build. Sem isto
+            // o projeto sem ProjectSettings.asset caia nos defaults
+            // do Unity (Gamma, ceu/nevoa removidos) e saia lavado.
+            ConfiguracaoVisual.Aplicar();
 
             // Paisagem apenas (o HUD e os controles foram feitos assim)
             PlayerSettings.defaultInterfaceOrientation = UIOrientation.LandscapeLeft;
@@ -63,19 +70,8 @@ namespace GemeoDigital.Editor
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.iOS,
                 ScriptingImplementation.IL2CPP);
 
-            // ---- Icone (Assets/Arte/icone-1024.png) ----
-            Texture2D icone = AssetDatabase.LoadAssetAtPath<Texture2D>(
-                "Assets/Arte/icone-1024.png");
-            if (icone != null)
-            {
-                PlayerSettings.SetIcons(NamedBuildTarget.Unknown,
-                    new[] { icone }, IconKind.Application);
-                PlayerSettings.SetIcons(NamedBuildTarget.Android,
-                    new[] { icone }, IconKind.Application);
-                PlayerSettings.SetIcons(NamedBuildTarget.iOS,
-                    new[] { icone }, IconKind.Application);
-            }
-            else
+            // ---- Icone realista (Assets/Arte/icone-1024.png) ----
+            if (!ConfiguracaoVisual.AplicarIcone(true))
             {
                 Debug.LogWarning("[Lojas] Icone nao encontrado em " +
                     "Assets/Arte/icone-1024.png - configure manualmente em " +
@@ -90,6 +86,7 @@ namespace GemeoDigital.Editor
                 "depois de publicar!)\n" +
                 "- Versao: " + Versao + " (" + CodigoVersao + ")\n" +
                 "- Android: IL2CPP + ARM64 + AAB, API alvo 36, minima 24\n" +
+                "- Visual: Linear, Vulkan+GLES3, ceu/nevoa garantidos\n" +
                 "- iOS: minimo 13.0, paisagem\n\n" +
                 "Confira o Target API Level e salve a cena " +
                 "Assets/Scenes/Main.unity antes do build.",

@@ -1,4 +1,4 @@
-# Vale Simulator — Unity 6 (v0.4)
+# Vale Simulator — Unity 6 (v0.5)
 
 **Vale Simulator** é um gêmeo digital "como na vida real" das cidades de **Mutuípe, Amargosa,
 Jiquiriçá, Laje e Ubaíra** (Vale do Jiquiriçá, BA), feito para o João —
@@ -8,6 +8,31 @@ ele circula pelas ruas de verdade da cidade, com a câmera 360° no teto.
 Se ele chegar perto de você, o jogo avisa: **acene!** 👋
 
 Roda no **computador e no celular** (Android), com controles dos dois.
+
+## O que mudou na v0.5 — salto visual "como na vida real" (19/12/2026)
+
+O João testou o APK da v0.4 no Moto G60 e foi sincero: "o jogo tá
+todo horrível — tudo". Diagnóstico: o repositório não tinha
+ProjectSettings/GraphicsSettings, então o build na nuvem saiu com
+defaults — cor Gamma lavada, céu procedural sujeito a stripping
+(céu chapado), variante de névoa removível, 720p sem antialiasing e
+nenhum tone mapping. A v0.5 corrige a causa raiz: cor Linear,
+shaders garantidos no build (Always Included + fog manual), céu
+próprio com gradiente/sol/estrelas, grade ACES + saturação nos
+shaders, sol e ambiente calibrados para Linear pela hora real da
+Bahia, Leve em 810p com MSAA 2x e sombras suaves. Junto: cidade
+muito mais densa e detalhada (casas coloridas perto da calçada,
+muro na linha da calçada, comércio com vitrine, placas de rua com
+nome real e placas de PARE, postes na calçada com fiação, árvores
+e arbustos em camadas, mais carros e motos estacionados), asfalto
+novo no miolo urbano e nas vias principais (paralelepípedo só em
+residencial menor), sinalização brasileira, terreno pintado com
+roças em retalhos e rio com margem, carros com sombra de contato
+e vidro escuro. Logo realista nova (sem Street View, pedido do
+João) aplicada ao build. Honestidade: ainda é geometria
+procedural — longe de fotogrametria/"vida real"; falta conferir
+no aparelho (FPS, cores) e as posições das escolas seguem
+provisórias até o João confirmar.
 
 ## O que mudou na v0.4 — "a vida real dentro do jogo" (19/12/2026)
 

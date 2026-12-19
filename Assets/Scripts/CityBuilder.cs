@@ -15,7 +15,7 @@ namespace GemeoDigital
 
     /// <summary>
     /// Constrói uma cidade em runtime a partir dos dados reais do
-    /// OpenStreetMap + relevo SRTM (v0.4 "vida real no jogo"):
+    /// OpenStreetMap + relevo SRTM (v0.5 "salto visual"):
     /// terreno com morros pintado por declive, ruas de asfalto novo /
     /// paralelepípedo claro gasto / terra conforme a via, calçada e
     /// sarjeta, faixas gastas e de pedestre, casas detalhadas (beiral,
@@ -36,25 +36,44 @@ namespace GemeoDigital
     public static class CityBuilder
     {
         // ---------- paletas (interior da Bahia) ----------
+        // Reboco saturado do interior baiano (v0.5: menos branco
+        // lavado, mais cor de verdade; a textura de reboco multiplica
+        // e dessatura um pouco, por isso os valores sao fortes).
         private static readonly Color[] WallColors =
         {
-            new Color(0.94f, 0.90f, 0.82f), new Color(0.96f, 0.82f, 0.64f),
-            new Color(0.88f, 0.74f, 0.60f), new Color(0.80f, 0.86f, 0.90f),
-            new Color(0.90f, 0.80f, 0.74f), new Color(0.97f, 0.94f, 0.88f),
-            new Color(0.82f, 0.90f, 0.78f), new Color(0.92f, 0.78f, 0.72f),
-            // cores fortes, bem comuns na rua brasileira
-            new Color(0.98f, 0.78f, 0.18f), // amarelo
-            new Color(0.20f, 0.48f, 0.85f), // azul
-            new Color(0.25f, 0.68f, 0.38f), // verde
-            new Color(0.95f, 0.55f, 0.62f), // rosa
-            new Color(0.95f, 0.52f, 0.22f), // laranja
-            new Color(0.45f, 0.78f, 0.82f), // turquesa
+            // fortes (a maioria da rua)
+            new Color(1.02f, 0.72f, 0.10f), // amarelo-ouro
+            new Color(0.10f, 0.42f, 0.92f), // azul vivo
+            new Color(0.12f, 0.66f, 0.32f), // verde
+            new Color(0.98f, 0.42f, 0.52f), // rosa
+            new Color(0.98f, 0.45f, 0.14f), // laranja
+            new Color(0.16f, 0.72f, 0.78f), // turquesa
+            new Color(0.86f, 0.20f, 0.18f), // vermelho
+            new Color(0.52f, 0.30f, 0.78f), // lilas/roxo
+            new Color(0.98f, 0.60f, 0.16f), // abobora
+            new Color(0.30f, 0.78f, 0.42f), // verde-claro
+            // pastéis quentes
+            new Color(0.98f, 0.84f, 0.58f), // bege quente
+            new Color(0.96f, 0.76f, 0.66f), // salmao claro
+            new Color(0.72f, 0.86f, 0.94f), // azul-claro
+            new Color(0.78f, 0.92f, 0.70f), // verde-claro pastel
+            new Color(0.96f, 0.90f, 0.78f), // creme
+            new Color(0.94f, 0.88f, 0.84f), // branco quente (minoria)
         };
+
+        /// <summary>Cor de parede com peso: ~62% saturada, resto pastel.</summary>
+        private static Color PickWallColor(System.Random rng)
+        {
+            return rng.NextDouble() < 0.62
+                ? WallColors[rng.Next(10)]
+                : WallColors[10 + rng.Next(WallColors.Length - 10)];
+        }
         private static readonly Color[] RoofTints =
         {
-            new Color(1.00f, 0.96f, 0.92f), new Color(0.92f, 0.86f, 0.84f),
-            new Color(1.06f, 0.98f, 0.90f), new Color(0.82f, 0.80f, 0.82f),
-            new Color(0.96f, 0.90f, 0.82f),
+            // terracota vivo (a textura ja e telha ceramica)
+            new Color(1.14f, 0.80f, 0.64f), new Color(1.08f, 0.72f, 0.58f),
+            new Color(1.18f, 0.88f, 0.70f), new Color(0.94f, 0.70f, 0.60f),
+            new Color(1.02f, 0.78f, 0.66f), new Color(0.86f, 0.68f, 0.62f),
         };
         private static readonly Color[] SignColors =
         {
@@ -62,12 +81,13 @@ namespace GemeoDigital
             new Color(0.10f, 0.62f, 0.34f), new Color(0.96f, 0.72f, 0.12f),
             new Color(0.55f, 0.25f, 0.70f), new Color(0.92f, 0.45f, 0.12f),
         };
-        private static readonly Color WaterColor = new Color(0.20f, 0.46f, 0.64f);
-        private static readonly Color TrunkColor = new Color(0.55f, 0.44f, 0.34f);
-        private static readonly Color LeafA = new Color(0.20f, 0.46f, 0.22f);
-        private static readonly Color LeafB = new Color(0.30f, 0.56f, 0.25f);
-        private static readonly Color LeafDry = new Color(0.45f, 0.58f, 0.26f);
-        private static readonly Color DarkGlass = new Color(0.13f, 0.20f, 0.27f);
+        private static readonly Color WaterColor = new Color(0.10f, 0.40f, 0.54f);
+        private static readonly Color TrunkColor = new Color(0.50f, 0.38f, 0.28f);
+        private static readonly Color LeafA = new Color(0.14f, 0.40f, 0.17f);
+        private static readonly Color LeafB = new Color(0.22f, 0.54f, 0.21f);
+        private static readonly Color LeafDry = new Color(0.42f, 0.56f, 0.22f);
+        private static readonly Color LeafSun = new Color(0.36f, 0.66f, 0.26f);
+        private static readonly Color DarkGlass = new Color(0.06f, 0.12f, 0.19f);
         private static readonly Color FrameWhite = new Color(0.94f, 0.94f, 0.92f);
         private static readonly Color PoleColor = new Color(0.62f, 0.60f, 0.57f);
         private static readonly Color WireColor = new Color(0.10f, 0.10f, 0.11f);
@@ -83,20 +103,25 @@ namespace GemeoDigital
 
             public Builders()
             {
-                Terrain = new MeshBuilder { CellSize = 1000f, UvScale = 0.16f };
-                Asphalt = new MeshBuilder { CellSize = 1000f, UvScale = 0.22f };
-                Cobble = new MeshBuilder { CellSize = 1000f, UvScale = 0.30f };
-                Dirt = new MeshBuilder { CellSize = 1000f, UvScale = 0.20f };
-                Concrete = new MeshBuilder { CellSize = 1000f, UvScale = 0.30f };
-                Plaster = new MeshBuilder { CellSize = 700f, UvScale = 0.28f };
-                Roof = new MeshBuilder { CellSize = 700f, UvScale = 0.42f };
-                Bark = new MeshBuilder { CellSize = 800f, UvScale = 0.5f };
-                Plain = new MeshBuilder { CellSize = 700f };
-                Glass = new MeshBuilder { CellSize = 800f };
-                Emissive = new MeshBuilder { CellSize = 800f };
-                Foliage = new MeshBuilder { CellSize = 400f };
-                Water = new MeshBuilder { CellSize = 1000f };
-                Wire = new MeshBuilder { CellSize = 700f };
+                // v0.5: celulas bem menores que na v0.4 (700-1000 m
+                // desenhava a cidade inteira quase sempre). 240-300 m
+                // deixa o frustum culling descartar o que esta atras/
+                // longe no Leve sem explodir draw calls (estimativa:
+                // ~15-25 celulas visiveis por material na rua).
+                Terrain = new MeshBuilder { CellSize = 600f, UvScale = 0.16f };
+                Asphalt = new MeshBuilder { CellSize = 300f, UvScale = 0.22f };
+                Cobble = new MeshBuilder { CellSize = 300f, UvScale = 0.30f };
+                Dirt = new MeshBuilder { CellSize = 300f, UvScale = 0.20f };
+                Concrete = new MeshBuilder { CellSize = 300f, UvScale = 0.30f };
+                Plaster = new MeshBuilder { CellSize = 240f, UvScale = 0.28f };
+                Roof = new MeshBuilder { CellSize = 240f, UvScale = 0.42f };
+                Bark = new MeshBuilder { CellSize = 300f, UvScale = 0.5f };
+                Plain = new MeshBuilder { CellSize = 240f };
+                Glass = new MeshBuilder { CellSize = 300f };
+                Emissive = new MeshBuilder { CellSize = 300f };
+                Foliage = new MeshBuilder { CellSize = 160f };
+                Water = new MeshBuilder { CellSize = 600f };
+                Wire = new MeshBuilder { CellSize = 300f };
             }
 
             public void BuildAll(Transform root)
@@ -170,6 +195,7 @@ namespace GemeoDigital
             BuildRealBuildings(ctx);
             result.GeneratedHouseCount = GenerateStreetHouses(ctx);
             BuildPois(ctx);
+            BuildStreetSigns(ctx);
             BuildPolesAndWires(ctx);
             BuildVegetation(ctx);
             BuildParkedCars(ctx);
@@ -410,6 +436,30 @@ namespace GemeoDigital
             }
         }
 
+        /// <summary>Vias dirigiveis ordenadas da mais perto do centro
+        /// para a mais longe: os tetos por qualidade (casas, postes,
+        /// arvores, carros) gastam primeiro onde o jogador esta.</summary>
+        private static List<RoadPath> RoadsByCenter(Ctx ctx)
+        {
+            var roads = new List<RoadPath>(ctx.Result.DrivableRoads);
+            roads.Sort(delegate (RoadPath a, RoadPath b)
+            {
+                return ClosestDist(ctx, a).CompareTo(ClosestDist(ctx, b));
+            });
+            return roads;
+        }
+
+        private static float ClosestDist(Ctx ctx, RoadPath road)
+        {
+            float best = float.MaxValue;
+            foreach (Vector3 p in road.Points)
+            {
+                float d = Vector3.Distance(p, ctx.Center);
+                if (d < best) best = d;
+            }
+            return best;
+        }
+
         private static Vector3 Centroid(List<Vector3> pts)
         {
             Vector3 sum = Vector3.zero;
@@ -422,7 +472,9 @@ namespace GemeoDigital
         private static void BuildTerrain(Ctx ctx)
         {
             float ext = TerrainHeight.HasData ? TerrainHeight.Data.ext : 3000f;
-            float step = ctx.Limit(100f, 75f, 50f);
+            // v0.5: malha mais fina (a de 100 m do Leve virava faceta
+            // gigante); terreno e barato (60 m => ~100x100 quads).
+            float step = ctx.Limit(60f, 45f, 32f);
             int n = Mathf.RoundToInt(ext * 2f / step);
             Vector3 c = ctx.Center;
             for (int iz = 0; iz < n; iz++)
@@ -435,13 +487,14 @@ namespace GemeoDigital
                     Vector3 p10 = TerrainPoint(ctx, x1, z0);
                     Vector3 p11 = TerrainPoint(ctx, x1, z1);
                     Vector3 p01 = TerrainPoint(ctx, x0, z1);
-                    // Cor por vértice (multiplica a textura de grama):
-                    // pasto verde, pasto seco, mata escura, terra/rocha
-                    // no íngreme — pintura por declive/altura/ruído.
-                    ctx.B.Terrain.AddQuadUv(
+                    // Cor e normal POR VERTICE (v0.5): sem degrau de
+                    // cor/luz entre celulas do terreno.
+                    ctx.B.Terrain.AddQuadShaded(
                         p00, p01, p11, p10,
-                        TerrainColor(ctx, (x0 + x1) * 0.5f, (z0 + z1) * 0.5f),
-                        TerrainNormal((x0 + x1) * 0.5f, (z0 + z1) * 0.5f),
+                        TerrainColor(ctx, x0, z0), TerrainColor(ctx, x0, z1),
+                        TerrainColor(ctx, x1, z1), TerrainColor(ctx, x1, z0),
+                        TerrainNormal(x0, z0), TerrainNormal(x0, z1),
+                        TerrainNormal(x1, z1), TerrainNormal(x1, z0),
                         new Vector2(x0, z0) * 0.16f, new Vector2(x0, z1) * 0.16f,
                         new Vector2(x1, z1) * 0.16f, new Vector2(x1, z0) * 0.16f);
                 }
@@ -474,22 +527,54 @@ namespace GemeoDigital
                                             z * 0.004f + 7.3f);
             float noise2 = Mathf.PerlinNoise(x * 0.02f + 3.1f,
                                              z * 0.02f + 9.4f);
-            Color pasture = new Color(0.72f, 0.88f, 0.52f);   // grama viva
-            Color dry = new Color(1.02f, 0.94f, 0.58f);       // pasto seco
-            Color forest = new Color(0.34f, 0.58f, 0.34f);    // mata
-            Color dirt = new Color(0.78f, 0.64f, 0.48f);      // terra exposta
-            Color rock = new Color(0.62f, 0.60f, 0.58f);      // rocha
+            // Saturado de verdade (a textura de grama multiplica e
+            // escurece; valores da v0.4 saiam verde-lima lavado).
+            Color pasture = new Color(0.52f, 0.80f, 0.38f);   // grama viva
+            Color dry = new Color(0.98f, 0.84f, 0.42f);       // pasto seco
+            Color forest = new Color(0.24f, 0.52f, 0.27f);    // mata
+            Color dirt = new Color(0.74f, 0.56f, 0.38f);      // terra exposta
+            Color rock = new Color(0.58f, 0.55f, 0.52f);      // rocha
 
             Color col = Color.Lerp(pasture, dry,
                                    Mathf.Clamp01((noise - 0.35f) * 1.8f));
             float forestAmt = Mathf.Clamp01((slope - 0.18f) * 2.2f) * 0.8f
                             + Mathf.Clamp01((h - 60f) / 120f) * 0.35f;
             col = Color.Lerp(col, forest, Mathf.Clamp01(forestAmt));
+
+            // Rocas em retalhos fora do miolo: talhoes retangulares
+            // (hash da celula de ~110 m) de mandioca/milho/terra arada,
+            // so onde o relevo e manso — cara de zona rural do Vale.
+            float dxC = x - ctx.Center.x, dzC = z - ctx.Center.z;
+            float distC = Mathf.Sqrt(dxC * dxC + dzC * dzC);
+            if (slope < 0.30f && distC > 650f)
+            {
+                int cellX = Mathf.FloorToInt((x + 4000f) / 110f);
+                int cellZ = Mathf.FloorToInt((z + 4000f) / 110f);
+                int hash = (cellX * 73856093) ^ (cellZ * 19349663);
+                float pick = ((hash & 0x7fffffff) % 100) / 100f;
+                Color crop = pick < 0.30f ? new Color(0.40f, 0.72f, 0.34f)
+                           : pick < 0.52f ? new Color(0.78f, 0.82f, 0.36f)
+                           : pick < 0.70f ? new Color(0.80f, 0.60f, 0.40f)
+                           : pick < 0.86f ? dry : pasture;
+                float cropAmt = Mathf.Clamp01((distC - 650f) / 500f) * 0.75f
+                              * Mathf.Clamp01((0.30f - slope) * 4f);
+                col = Color.Lerp(col, crop, cropAmt);
+            }
+
+            // Miolo urbano: chao de terra batida/quintal sob as casas,
+            // nao gramado de condominio (era o que mais entregava o
+            // "jogo" na v0.4). Some suave ate ~700 m do centro.
+            float urbanAmt = Mathf.Clamp01((700f - distC) / 450f) * 0.72f
+                           * Mathf.Clamp01((0.45f - slope) * 3f);
+            Color urban = Color.Lerp(new Color(0.76f, 0.66f, 0.50f),
+                                     new Color(0.62f, 0.58f, 0.48f), noise2);
+            col = Color.Lerp(col, urban, urbanAmt);
+
             col = Color.Lerp(col, dirt,
                              Mathf.Clamp01((slope - 0.55f) * 2.0f));
             col = Color.Lerp(col, rock,
                              Mathf.Clamp01((slope - 0.95f) * 2.0f));
-            float variation = 0.90f + noise2 * 0.20f;
+            float variation = 0.88f + noise2 * 0.24f;
             return col * variation;
         }
 
@@ -510,10 +595,42 @@ namespace GemeoDigital
                 }
                 else
                 {
-                    // Margem de terra/areia um pouco mais larga embaixo
+                    // Margens em camadas: terra molhada escura, areia/
+                    // cascalho claro e so entao a agua (v0.5).
+                    AddRibbon(ctx.B.Dirt, pts, width + 7f,
+                              new Color(0.52f, 0.46f, 0.34f), 0.30f, 0.25f);
                     AddRibbon(ctx.B.Dirt, pts, width + 3.5f,
-                              new Color(0.85f, 0.76f, 0.60f), 0.18f, 0.25f);
+                              new Color(0.88f, 0.78f, 0.58f), 0.18f, 0.25f);
                     AddRibbon(ctx.B.Water, pts, width, WaterColor, 0f, 0.08f);
+                    // Mata ciliar: arvores/arbustos nas margens
+                    int bankCap = ctx.Limit(26, 48, 80);
+                    int bankPlaced = 0;
+                    float bankDist = 0f;
+                    for (int i = 0; i < pts.Count - 1 && bankPlaced < bankCap; i++)
+                    {
+                        Vector3 segDir = pts[i + 1] - pts[i];
+                        segDir.y = 0f;
+                        float segLen = segDir.magnitude;
+                        if (segLen < 0.1f) continue;
+                        segDir /= segLen;
+                        bankDist += segLen;
+                        if (bankDist < 26f) continue;
+                        bankDist = 0f;
+                        if (ctx.Rng.NextDouble() < 0.35) continue;
+                        Vector3 side = new Vector3(segDir.z, 0f, -segDir.x);
+                        int sgn = ctx.Rng.NextDouble() < 0.5 ? -1 : 1;
+                        Vector3 pos = pts[i + 1] +
+                            side * (sgn * (width * 0.5f + 4.5f +
+                                    (float)ctx.Rng.NextDouble() * 4f));
+                        if (NearRoad(ctx, pos, 8f)) continue;
+                        pos = OnGround(pos, -0.1f);
+                        if (ctx.Rng.NextDouble() < 0.22)
+                            AddPalm(ctx, pos, ctx.Rng);
+                        else
+                            AddTree(ctx, pos, ctx.Rng,
+                                    0.95f + (float)ctx.Rng.NextDouble() * 0.6f);
+                        bankPlaced++;
+                    }
                 }
                 ctx.Result.WaterCount++;
             }
@@ -524,16 +641,16 @@ namespace GemeoDigital
         private enum Surface { Asphalt, Cobble, Dirt, Concrete }
 
         /// <summary>
-        /// Pavimento pela via (regra da v0.3): asfalto novo nas vias
-        /// principais e em avenida/rua nomeada importante — nome com
-        /// "Avenida", "Antônio Fernandes" ou "Cruzeiro" é asfalto (a
-        /// entrada das Traíras, Rua Antônio Fernandes, hoje é asfaltada;
-        /// ela não existe com esse nome no OSM e não inventamos o
-        /// traçado dela — a regra vale se/quando o nome aparecer).
-        /// Paralelepípedo claro gasto nas residenciais menores e parte
-        /// das tertiary sem nome; terra nas tracks; concreto nos caminhos.
+        /// Pavimento pela via (v0.5): asfalto novo nas vias principais,
+        /// nas nomeadas e no miolo urbano (a entrada das Trairas, Rua
+        /// Antonio Fernandes, hoje e asfaltada; ela nao existe com esse
+        /// nome no OSM e nao inventamos o tracado dela — a regra vale
+        /// se/quando o nome aparecer). Paralelepipedo so nas
+        /// residenciais menores/sem nome fora do miolo; terra nas
+        /// tracks; concreto nos caminhos e servicos.
+        /// distCenter = distancia do meio do trecho ao centro da cidade.
         /// </summary>
-        private static Surface RoadSurface(OsmRoad road)
+        private static Surface RoadSurface(OsmRoad road, float distCenter)
         {
             string name = road.name ?? "";
             string lower = name.ToLowerInvariant();
@@ -543,14 +660,17 @@ namespace GemeoDigital
             switch (road.type)
             {
                 case "motorway": case "trunk": case "primary":
-                case "secondary": case "primary_link": case "secondary_link":
+                case "secondary": case "tertiary": case "unclassified":
+                case "primary_link": case "secondary_link":
                 case "tertiary_link":
                     return Surface.Asphalt;
-                case "tertiary":
-                    return name.Length > 0 ? Surface.Asphalt : Surface.Cobble;
                 case "residential": case "living_street":
-                case "unclassified": case "service":
-                    return Surface.Cobble;
+                    // Nomeada ou no miolo urbano: asfalto. Residencial
+                    // menor de bairro, sem nome: paralelepipedo.
+                    return (name.Length > 0 || distCenter < 750f)
+                        ? Surface.Asphalt : Surface.Cobble;
+                case "service":
+                    return Surface.Concrete;
                 case "track": case "construction":
                     return Surface.Dirt;
                 case "footway": case "path": case "pedestrian":
@@ -578,25 +698,29 @@ namespace GemeoDigital
             foreach (OsmRoad road in ctx.Data.roads)
             {
                 float width = RoadWidth(road.type);
-                Surface surface = RoadSurface(road);
                 List<Vector3> pts = ConvertPoints(road.pts, 0.07f);
                 if (pts.Count < 2) continue;
+                float distCenter = Vector3.Distance(
+                    pts[pts.Count / 2], ctx.Center);
+                Surface surface = RoadSurface(road, distCenter);
 
+                // Asfalto novo bem escuro (contraste com a faixa e a
+                // calcada); paralelepipedo claro gasto, pedra menor.
                 Color tint = surface == Surface.Asphalt
-                    ? new Color(1.02f, 1.02f, 1.04f)
+                    ? new Color(0.62f, 0.62f, 0.66f)
                     : surface == Surface.Cobble
-                        ? new Color(1.0f, 0.98f, 0.94f)
+                        ? new Color(0.92f, 0.88f, 0.80f)
                         : Color.white;
-                float tile = surface == Surface.Cobble ? 3.2f : 4.5f;
+                float tile = surface == Surface.Cobble ? 1.7f : 4.5f;
                 AddRibbon(SurfaceBuilder(ctx, surface), pts, width, tint,
                           0f, 1f / tile);
 
                 bool paved = surface == Surface.Asphalt ||
                              surface == Surface.Cobble;
-                if (paved && width >= 6f)
+                if (paved && width >= 4.5f)
                     AddSidewalks(ctx, pts, width);
-                if (surface == Surface.Asphalt && width >= 7f)
-                    AddCenterLine(ctx, pts, road.type);
+                if (surface == Surface.Asphalt && width >= 6f)
+                    AddCenterLine(ctx, pts, road.type, width);
                 ctx.Result.RoadCount++;
 
                 if (IsDrivable(road.type))
@@ -648,10 +772,11 @@ namespace GemeoDigital
         /// lados das vias pavimentadas largas.</summary>
         private static void AddSidewalks(Ctx ctx, List<Vector3> pts, float width)
         {
-            const float walkWidth = 1.6f;
+            float walkWidth = width >= 6f ? 1.6f : 1.15f;
             float half = width * 0.5f;
-            Color walkTint = new Color(0.98f, 0.97f, 0.94f);
-            Color curbTint = new Color(0.82f, 0.81f, 0.78f);
+            Color walkTint = new Color(0.90f, 0.89f, 0.86f);
+            Color curbTint = new Color(0.78f, 0.77f, 0.74f);
+            Color gutterTint = new Color(0.38f, 0.38f, 0.40f);
             float dist = 0f;
             for (int i = 0; i < pts.Count - 1; i++)
             {
@@ -681,18 +806,36 @@ namespace GemeoDigital
                     Vector3 bLow = OnGround(b + inner, 0.05f);
                     ctx.B.Concrete.AddQuad(aLow, bLow, bIn, aIn, curbTint,
                                            sideDir * s);
+                    // faixa de sarjeta escura no pe do meio-fio (v0.5)
+                    Vector3 gOff = sideDir * (s * (half - 0.38f));
+                    ctx.B.Asphalt.AddQuad(
+                        OnGround(a + gOff, 0.085f), OnGround(a + inner, 0.085f),
+                        OnGround(b + inner, 0.085f), OnGround(b + gOff, 0.085f),
+                        gutterTint, Vector3.up);
+                    // junta da calcada a cada trecho (~12 m subdividido
+                    // em ConvertPoints; risca fina transversal)
+                    Vector3 j0 = OnGround(a + inner, 0.215f);
+                    Vector3 j1 = OnGround(a + outer, 0.215f);
+                    Vector3 jDir = dir * 0.07f;
+                    ctx.B.Plain.AddQuad(j0 - jDir, j1 - jDir, j1 + jDir,
+                                        j0 + jDir,
+                                        new Color(0.55f, 0.54f, 0.52f),
+                                        Vector3.up);
                 }
                 dist += segLen;
             }
         }
 
-        /// <summary>Faixa central tracejada gasta + linhas de bordo nas
-        /// vias principais.</summary>
-        private static void AddCenterLine(Ctx ctx, List<Vector3> pts, string type)
+        /// <summary>Sinalizacao horizontal brasileira (v0.5): faixa
+        /// amarela separando sentidos (dupla continua nas principais,
+        /// tracejada nas demais) + linhas de bordo brancas.</summary>
+        private static void AddCenterLine(Ctx ctx, List<Vector3> pts,
+                                          string type, float width)
         {
-            Color worn = new Color(0.88f, 0.85f, 0.72f);
-            Color edge = new Color(0.85f, 0.85f, 0.82f);
-            float width = RoadWidth(type);
+            Color yellow = new Color(0.98f, 0.78f, 0.16f);
+            Color edge = new Color(0.92f, 0.92f, 0.90f);
+            bool mainRoad = type == "primary" || type == "secondary" ||
+                            type == "trunk" || type == "motorway";
             float dist = 0f;
             for (int i = 0; i < pts.Count - 1; i++)
             {
@@ -702,32 +845,46 @@ namespace GemeoDigital
                 if (segLen < 0.05f) continue;
                 dir /= segLen;
                 Vector3 sideDir = new Vector3(dir.z, 0f, -dir.x);
-                // tracejado: 3 m pintado, 4 m apagado (gasto de verdade)
-                for (float d = 0f; d < segLen; d += 1.5f)
+                if (mainRoad)
                 {
-                    float phase = (dist + d) % 7f;
-                    if (phase > 3f) continue;
-                    float d1 = Mathf.Min(d + 1.5f, segLen);
-                    Vector3 p0 = a + dir * d, p1 = a + dir * d1;
-                    Vector3 s = sideDir * 0.09f;
-                    ctx.B.Plain.AddQuad(
-                        OnGround(p0 - s, 0.10f), OnGround(p0 + s, 0.10f),
-                        OnGround(p1 + s, 0.10f), OnGround(p1 - s, 0.10f),
-                        worn, Vector3.up);
-                }
-                if (type == "primary" || type == "secondary" ||
-                    type == "trunk")
-                {
+                    // dupla amarela continua
                     for (int sgn = -1; sgn <= 1; sgn += 2)
                     {
-                        Vector3 off = sideDir * (sgn * (width * 0.5f - 0.4f));
+                        Vector3 off = sideDir * (sgn * 0.16f);
                         Vector3 s = sideDir * 0.07f;
                         ctx.B.Plain.AddQuad(
-                            OnGround(a + off - s, 0.10f),
-                            OnGround(a + off + s, 0.10f),
-                            OnGround(b + off + s, 0.10f),
-                            OnGround(b + off - s, 0.10f), edge, Vector3.up);
+                            OnGround(a + off - s, 0.12f),
+                            OnGround(a + off + s, 0.12f),
+                            OnGround(b + off + s, 0.12f),
+                            OnGround(b + off - s, 0.12f), yellow, Vector3.up);
                     }
+                }
+                else
+                {
+                    // tracejado amarelo: 3 m pintado, 4 m apagado
+                    for (float d = 0f; d < segLen; d += 1.5f)
+                    {
+                        float phase = (dist + d) % 7f;
+                        if (phase > 3f) continue;
+                        float d1 = Mathf.Min(d + 1.5f, segLen);
+                        Vector3 p0 = a + dir * d, p1 = a + dir * d1;
+                        Vector3 s = sideDir * 0.09f;
+                        ctx.B.Plain.AddQuad(
+                            OnGround(p0 - s, 0.12f), OnGround(p0 + s, 0.12f),
+                            OnGround(p1 + s, 0.12f), OnGround(p1 - s, 0.12f),
+                            yellow, Vector3.up);
+                    }
+                }
+                // linhas de bordo brancas
+                for (int sgn = -1; sgn <= 1; sgn += 2)
+                {
+                    Vector3 off = sideDir * (sgn * (width * 0.5f - 0.42f));
+                    Vector3 s = sideDir * 0.07f;
+                    ctx.B.Plain.AddQuad(
+                        OnGround(a + off - s, 0.12f),
+                        OnGround(a + off + s, 0.12f),
+                        OnGround(b + off + s, 0.12f),
+                        OnGround(b + off - s, 0.12f), edge, Vector3.up);
                 }
                 dist += segLen;
             }
@@ -763,16 +920,16 @@ namespace GemeoDigital
                     }
                 }
             }
-            int cap = ctx.Limit(40, 70, 110);
+            int cap = ctx.Limit(64, 100, 150);
             int placed = 0;
-            Color zebra = new Color(0.90f, 0.89f, 0.84f);
+            Color zebra = new Color(0.95f, 0.94f, 0.90f);
             foreach (KeyValuePair<long, int> pair in degree)
             {
                 if (placed >= cap) break;
                 if (pair.Value < 3) continue;
                 Vector3 center = sample[pair.Key];
-                if (Vector3.Distance(center, ctx.Center) > 1500f) continue;
-                if ((Math.Abs(HashOf(center)) % 3) != 0) continue;
+                if (Vector3.Distance(center, ctx.Center) > 1600f) continue;
+                if ((Math.Abs(HashOf(center)) % 2) != 0) continue;
                 Vector3 dir = direction[pair.Key];
                 Vector3 side = new Vector3(dir.z, 0f, -dir.x);
                 float half = widths[pair.Key] * 0.5f - 0.5f;
@@ -783,10 +940,18 @@ namespace GemeoDigital
                     Vector3 p1 = origin + side * (off + 0.5f) - dir * 1.3f;
                     Vector3 p2 = origin + side * (off + 0.5f) + dir * 1.3f;
                     Vector3 p3 = origin + side * off + dir * 1.3f;
-                    ctx.B.Plain.AddQuad(OnGround(p0, 0.10f), OnGround(p1, 0.10f),
-                                        OnGround(p2, 0.10f), OnGround(p3, 0.10f),
+                    ctx.B.Plain.AddQuad(OnGround(p0, 0.12f), OnGround(p1, 0.12f),
+                                        OnGround(p2, 0.12f), OnGround(p3, 0.12f),
                                         zebra, Vector3.up);
                 }
+                // linha de retencao antes da zebra
+                Vector3 stopC = origin - dir * 2.1f;
+                ctx.B.Plain.AddQuad(
+                    OnGround(stopC - side * half - dir * 0.22f, 0.12f),
+                    OnGround(stopC + side * half - dir * 0.22f, 0.12f),
+                    OnGround(stopC + side * half + dir * 0.22f, 0.12f),
+                    OnGround(stopC - side * half + dir * 0.22f, 0.12f),
+                    zebra, Vector3.up);
                 placed++;
             }
         }
@@ -844,7 +1009,9 @@ namespace GemeoDigital
                 height = 3.4f + (Math.Abs(hash) % 100) / 100f * 2.6f;
             }
             int seed = Math.Abs(HashOf(footprint[0]));
-            Color wall = WallColors[seed % WallColors.Length];
+            Color wall = seed % 5 < 3
+                ? WallColors[seed % 10]
+                : WallColors[10 + seed % (WallColors.Length - 10)];
             Color roofTint = RoofTints[(seed / 7) % RoofTints.Length];
             Vector3 centroid = Centroid(footprint);
             float baseY = GroundY(centroid.x, centroid.z) - 0.35f;
@@ -895,20 +1062,101 @@ namespace GemeoDigital
                 }
             }
 
-            // Telhado de telha triangulado + caixa d'água em parte deles
-            List<int> tris = Triangulate(footprint);
-            for (int i = 0; i + 2 < tris.Count; i += 3)
+            // Telhado (v0.5): duas aguas de telha quando a planta e
+            // mais ou menos retangular e baixa (casa de verdade, nao
+            // caixa com tampa); senao laje triangulada + platibanda.
+            Vector3 longestDir = Vector3.right;
+            float longestLen = 0f;
+            for (int i = 0; i < n; i++)
             {
-                Vector3 a = footprint[tris[i]]; a.y = topY;
-                Vector3 b = footprint[tris[i + 1]]; b.y = topY;
-                Vector3 c = footprint[tris[i + 2]]; c.y = topY;
-                ctx.B.Roof.AddTriangle(a, c, b, roofTint, Vector3.up);
+                Vector3 edge = footprint[(i + 1) % n] - footprint[i];
+                edge.y = 0f;
+                if (edge.magnitude > longestLen)
+                {
+                    longestLen = edge.magnitude;
+                    longestDir = edge.normalized;
+                }
             }
+            Vector3 roofFwd = new Vector3(longestDir.z, 0f, -longestDir.x);
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            foreach (Vector3 fp in footprint)
+            {
+                Vector3 rel = fp - centroid;
+                float lx = Vector3.Dot(rel, longestDir);
+                float lz = Vector3.Dot(rel, roofFwd);
+                minX = Mathf.Min(minX, lx); maxX = Mathf.Max(maxX, lx);
+                minZ = Mathf.Min(minZ, lz); maxZ = Mathf.Max(maxZ, lz);
+            }
+            float footW = maxX - minX, footD = maxZ - minZ;
+            bool gable = height < 7.5f && footW > 4f && footD > 3.5f &&
+                         footW < 26f && footD < 20f && seed % 4 != 0;
+            Vector3 roofOrigin = new Vector3(centroid.x, baseY, centroid.z) +
+                longestDir * ((minX + maxX) * 0.5f) +
+                roofFwd * ((minZ + maxZ) * 0.5f);
+            if (gable)
+            {
+                AddGableRoof(ctx, roofOrigin, longestDir, roofFwd,
+                             footW, footD, topY - baseY,
+                             Mathf.Clamp(footD * 0.30f, 1.1f, 2.4f),
+                             roofTint, wall);
+            }
+            else
+            {
+                List<int> tris = Triangulate(footprint);
+                for (int i = 0; i + 2 < tris.Count; i += 3)
+                {
+                    Vector3 a = footprint[tris[i]]; a.y = topY;
+                    Vector3 b = footprint[tris[i + 1]]; b.y = topY;
+                    Vector3 c = footprint[tris[i + 2]]; c.y = topY;
+                    ctx.B.Roof.AddTriangle(a, c, b, roofTint, Vector3.up);
+                }
+            }
+            // Caixa d'agua + (as vezes) parabólica e ar-condicionado
             if (seed % 3 == 0)
             {
-                Vector3 tankPos = new Vector3(centroid.x, topY, centroid.z);
+                Vector3 tankPos = new Vector3(centroid.x,
+                    gable ? topY + 0.9f : topY, centroid.z);
                 ctx.B.Plain.AddCylinder(tankPos, 0.75f, 0.95f, 10,
-                                        new Color(0.15f, 0.35f, 0.75f));
+                                        new Color(0.12f, 0.34f, 0.80f));
+                ctx.B.Plain.AddCylinder(tankPos + Vector3.up * 0.95f,
+                                        0.80f, 0.10f, 10,
+                                        new Color(0.10f, 0.28f, 0.68f));
+            }
+            if (seed % 4 == 1)
+            {
+                Vector3 dishBase = new Vector3(centroid.x + footW * 0.25f,
+                    topY + 0.4f, centroid.z);
+                ctx.B.Plain.AddBeam(dishBase, dishBase + Vector3.up * 0.8f,
+                                    0.04f, PoleColor, 5);
+                ctx.B.Plain.AddDisc(dishBase + Vector3.up * 1.05f,
+                                    longestDir,
+                                    (roofFwd * 0.7f + Vector3.up).normalized,
+                                    0.62f, 12, new Color(0.88f, 0.88f, 0.90f));
+            }
+            // Porta na parede mais comprida, virada para o centro
+            // (predio com nome no OSM ganha letreiro real na fachada)
+            Vector3 faceDir = roofFwd;
+            if (Vector3.Dot(faceDir, ctx.Center - centroid) < 0f)
+                faceDir = -faceDir;
+            Vector3 doorPos = roofOrigin + faceDir * (footD * 0.5f + 0.05f);
+            Box(ctx.B.Plain, new Vector3(doorPos.x, 0f, doorPos.z),
+                longestDir, faceDir, 0f, baseY + 1.35f, 0f,
+                1.15f, 2.35f, 0.12f,
+                SignColors[seed % SignColors.Length] * 0.8f);
+            if (!string.IsNullOrEmpty(data.name))
+            {
+                Vector3 signPos = roofOrigin +
+                    faceDir * (footD * 0.5f + 0.22f);
+                Box(ctx.B.Plain, new Vector3(signPos.x, 0f, signPos.z),
+                    longestDir, faceDir, 0f, topY - 0.55f, 0f,
+                    Mathf.Min(footW * 0.9f, 11f), 0.85f, 0.16f,
+                    SignColors[(seed / 3) % SignColors.Length]);
+                CreateTextLabel(ctx,
+                    new Vector3(signPos.x, topY - 0.55f, signPos.z) +
+                        faceDir * 0.12f,
+                    faceDir, data.name.Trim(), 0.60f,
+                    Mathf.Min(footW * 0.85f, 10.5f), Color.white);
             }
         }
 
@@ -934,6 +1182,12 @@ namespace GemeoDigital
             Box(ctx.B.Concrete, origin, dir, outward, 0f,
                 centerY - h * 0.5f - 0.05f, 0.08f,
                 w + 0.28f, 0.09f, 0.22f, new Color(0.90f, 0.89f, 0.85f));
+            // grade de protecao em parte das janelas (rua brasileira)
+            if (seed % 3 == 0)
+                for (int bar = -1; bar <= 1; bar++)
+                    Box(ctx.B.Plain, origin, dir, outward, bar * w * 0.28f,
+                        centerY, 0.13f, 0.035f, h + 0.10f, 0.035f,
+                        new Color(0.20f, 0.20f, 0.22f));
             // janela acesa à noite em parte das casas
             if (seed % 4 == 0)
                 Box(ctx.B.Emissive, origin, dir, outward, 0f, centerY, 0.085f,
@@ -952,20 +1206,29 @@ namespace GemeoDigital
             if (ctx.Data.roads == null) return 0;
             System.Random rng = ctx.Rng;
             int generated = 0;
-            int maxHouses = ctx.Limit(420, 650, 900);
+            // v0.5: rua cheia de casa (celulas menores pagam a conta
+            // no culling; ver Builders).
+            int maxHouses = ctx.Limit(620, 860, 1180);
 
-            foreach (OsmRoad road in ctx.Data.roads)
+            var orderedRoads = new List<OsmRoad>(ctx.Data.roads);
+            orderedRoads.Sort(delegate (OsmRoad a, OsmRoad b)
+            {
+                return OsmRoadCenterDist(ctx, a)
+                    .CompareTo(OsmRoadCenterDist(ctx, b));
+            });
+            foreach (OsmRoad road in orderedRoads)
             {
                 if (generated >= maxHouses) break;
                 if (road.type != "residential" && road.type != "unclassified" &&
                     road.type != "tertiary" && road.type != "living_street" &&
-                    road.type != "secondary")
+                    road.type != "secondary" && road.type != "primary")
                     continue;
 
                 List<Vector3> pts = ConvertPoints(road.pts, 0f, false);
                 float halfRoad = RoadWidth(road.type) * 0.5f;
                 bool mainRoad = road.type == "tertiary" ||
-                                road.type == "secondary";
+                                road.type == "secondary" ||
+                                road.type == "primary";
                 for (int i = 0; i < pts.Count - 1 && generated < maxHouses; i++)
                 {
                     Vector3 a = pts[i], b = pts[i + 1];
@@ -975,23 +1238,32 @@ namespace GemeoDigital
                     dir /= segLen;
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
 
-                    float spacing = 14f + (float)rng.NextDouble() * 8f;
+                    float spacing = 11f + (float)rng.NextDouble() * 5.5f;
                     for (float d = spacing * 0.5f; d < segLen; d += spacing)
                     {
                         Vector3 streetPoint = a + dir * d;
                         float distCenter = Vector3.Distance(streetPoint,
                                                             ctx.Center);
                         if (distCenter > 2700f) continue;
-                        float density = distCenter < 800f ? 0.92f
-                                      : distCenter < 1800f ? 0.60f : 0.30f;
+                        float density = distCenter < 800f ? 0.97f
+                                      : distCenter < 1800f ? 0.72f : 0.38f;
 
                         for (int sIdx = -1; sIdx <= 1; sIdx += 2)
                         {
                             if (generated >= maxHouses) break;
                             if (rng.NextDouble() > density) continue;
                             float depth = 8f + (float)rng.NextDouble() * 4f;
-                            float setback = halfRoad + 1.6f + depth * 0.5f
-                                          + (float)rng.NextDouble() * 2.5f;
+                            bool commercialLot = (mainRoad ||
+                                distCenter < 450f) && rng.NextDouble() < 0.45;
+                            // Fachada perto da calcada (rua brasileira
+                            // e parede+muro na calcada, nao gramado):
+                            // comercio quase colado, casa com quintal
+                            // curto atras do muro.
+                            float frontClear = commercialLot
+                                ? 1.75f + (float)rng.NextDouble() * 0.8f
+                                : 2.45f + (float)rng.NextDouble() * 1.7f;
+                            float setback = halfRoad + frontClear +
+                                            depth * 0.5f;
                             Vector3 houseCenter = streetPoint +
                                                   side * (sIdx * setback);
                             if (NearRoad(ctx, houseCenter, depth * 0.5f + 3.2f))
@@ -1002,20 +1274,22 @@ namespace GemeoDigital
                                                     houseCenter.z) > 0.85f)
                                 continue;
 
-                            float w = 7f + (float)rng.NextDouble() * 4f;
-                            bool twoFloors = rng.NextDouble() > 0.80;
+                            float w = 6.8f + (float)rng.NextDouble() * 4.2f;
+                            bool twoFloors = rng.NextDouble() >
+                                (mainRoad || distCenter < 500f ? 0.68 : 0.84);
                             float h = twoFloors
                                 ? 5.8f + (float)rng.NextDouble() * 1.2f
                                 : 3.1f + (float)rng.NextDouble() * 1.0f;
-                            bool commercial = (mainRoad || distCenter < 450f) &&
-                                              rng.NextDouble() < 0.38;
+                            bool commercial = commercialLot;
                             Vector3 forward = -side * sIdx; // frente p/ rua
                             Vector3 origin = new Vector3(
                                 houseCenter.x,
                                 GroundY(houseCenter.x, houseCenter.z) - 0.30f,
                                 houseCenter.z);
                             AddHouse(ctx, origin, dir, forward, w, depth, h,
-                                     twoFloors, commercial, halfRoad);
+                                     twoFloors, commercial,
+                                     halfRoad + frontClear + depth * 0.5f,
+                                     halfRoad);
                             generated++;
                         }
                     }
@@ -1024,14 +1298,24 @@ namespace GemeoDigital
             return generated;
         }
 
+        private static float OsmRoadCenterDist(Ctx ctx, OsmRoad road)
+        {
+            if (road.pts == null || road.pts.Length < 2) return float.MaxValue;
+            int mid = (road.pts.Length / 4) * 2;
+            Vector3 p = GeoMath.ToLocal(road.pts[mid], road.pts[mid + 1], 0f);
+            return Vector3.Distance(p, ctx.Center);
+        }
+
         /// <summary>Uma casa/prédio misto completo, frente em +forward.</summary>
+        /// <param name="centerToRoadCenter">distancia do centro da
+        /// casa ao eixo da rua (para o muro nao invadir a calcada).</param>
         private static void AddHouse(Ctx ctx, Vector3 origin, Vector3 right,
                                      Vector3 forward, float w, float depth,
                                      float h, bool twoFloors, bool commercial,
-                                     float halfRoad)
+                                     float centerToRoadCenter, float halfRoad)
         {
             System.Random rng = ctx.Rng;
-            Color wall = WallColors[rng.Next(WallColors.Length)];
+            Color wall = PickWallColor(rng);
             Color roofTint = RoofTints[rng.Next(RoofTints.Length)];
             float front = depth * 0.5f;
             float groundY = 0.30f; // origin está 0,30 m abaixo do chão
@@ -1046,7 +1330,22 @@ namespace GemeoDigital
                 new Vector3(w, h + groundY, depth), wall, wall * 0.95f);
             // Faixa/barrado na base da fachada
             Box(ctx.B.Plaster, origin, right, forward, 0f, groundY + 0.45f,
-                front + 0.03f, w + 0.06f, 0.9f, 0.08f, wall * 0.78f);
+                front + 0.03f, w + 0.06f, 0.9f, 0.08f, wall * 0.72f);
+            // Faixa de cor contrastante no topo da fachada (moldura)
+            Color trim = SignColors[rng.Next(SignColors.Length)];
+            Box(ctx.B.Plaster, origin, right, forward, 0f,
+                h + groundY - 0.28f, front + 0.04f, w + 0.08f, 0.42f,
+                0.10f, trim);
+            // Quintal da frente pavimentado (concreto/terra), nao grama
+            float yardDepth = Mathf.Max(0.6f,
+                centerToRoadCenter - halfRoad - 1.85f - front);
+            if (!commercial && yardDepth > 0.7f)
+                Box(ctx.B.Concrete, origin, right, forward, 0f,
+                    groundY + 0.03f, front + yardDepth * 0.5f,
+                    w + 1.2f, 0.08f, yardDepth,
+                    rng.NextDouble() < 0.5
+                        ? new Color(0.84f, 0.80f, 0.72f)
+                        : new Color(0.78f, 0.68f, 0.54f));
 
             bool slabRoof = commercial || rng.NextDouble() < 0.30;
             if (slabRoof)
@@ -1074,7 +1373,7 @@ namespace GemeoDigital
                 AddCommercialGroundFloor(ctx, origin, right, forward, w, front);
             else
                 AddResidentialFront(ctx, origin, right, forward, w, front,
-                                    groundY);
+                                    groundY, yardDepth);
 
             if (twoFloors)
             {
@@ -1121,14 +1420,49 @@ namespace GemeoDigital
             AddRoofAccessories(ctx, origin, right, forward, w, depth,
                                h + groundY, slabRoof);
             if (!commercial)
+            {
                 AddFrontWallAndGate(ctx, origin, right, forward, w, front,
-                                    groundY, wall);
+                                    groundY, wall,
+                                    centerToRoadCenter, halfRoad);
+                // Planta no quintal + varal de roupa as vezes
+                if (yardDepth > 0.85f && rng.NextDouble() < 0.55)
+                {
+                    float bx = (rng.NextDouble() < 0.5 ? -1f : 1f) *
+                               w * 0.36f;
+                    float bz = front + Mathf.Min(
+                        0.9f + (float)rng.NextDouble() * 1.2f,
+                        yardDepth - 0.35f);
+                    float br = 0.45f + (float)rng.NextDouble() * 0.4f;
+                    ctx.B.Plain.AddSphereScaled(
+                        P(origin, right, forward, bx, groundY + br * 0.7f, bz),
+                        new Vector3(br, br * 0.75f, br), 7, 4,
+                        Color.Lerp(LeafA, LeafSun,
+                                   (float)rng.NextDouble()));
+                }
+                if (yardDepth > 1.75f && rng.NextDouble() < 0.22)
+                {
+                    Vector3 lineA = P(origin, right, forward, -w * 0.42f,
+                                      groundY + 1.9f, front + 1.5f);
+                    Vector3 lineB = P(origin, right, forward, w * 0.30f,
+                                      groundY + 1.9f, front + 1.5f);
+                    ctx.B.Wire.AddBeam(lineA, lineB, 0.012f, WireColor, 4);
+                    for (int cloth = 0; cloth < 3; cloth++)
+                    {
+                        float cx = -w * 0.36f + cloth * w * 0.24f;
+                        Box(ctx.B.Plain, origin, right, forward, cx,
+                            groundY + 1.55f, front + 1.5f,
+                            w * 0.17f, 0.68f, 0.03f,
+                            SignColors[rng.Next(SignColors.Length)] *
+                                1.05f);
+                    }
+                }
+            }
         }
 
         private static void AddResidentialFront(Ctx ctx, Vector3 origin,
                                                 Vector3 right, Vector3 forward,
                                                 float w, float front,
-                                                float groundY)
+                                                float groundY, float yardDepth)
         {
             System.Random rng = ctx.Rng;
             // Porta com batente, degrau e (às vezes) varanda
@@ -1167,7 +1501,7 @@ namespace GemeoDigital
                 }
             }
 
-            if (rng.NextDouble() < 0.42)
+            if (yardDepth > 2.05f && rng.NextDouble() < 0.42)
             {
                 // Varanda: laje fina sobre duas colunas + piso
                 float porchW = w * 0.72f;
@@ -1192,14 +1526,33 @@ namespace GemeoDigital
         {
             System.Random rng = ctx.Rng;
             float groundY = 0.30f;
+            Color sign = SignColors[rng.Next(SignColors.Length)];
             // Vão comercial aberto e escuro + pilares
             Box(ctx.B.Plain, origin, right, forward, 0f, groundY + 1.45f,
                 front + 0.03f, w * 0.86f, 2.9f, 0.14f,
                 new Color(0.10f, 0.10f, 0.11f));
-            // Vitrine de vidro com reflexo
+            // Vitrine de vidro com reflexo + mercadoria colorida dentro
             Box(ctx.B.Glass, origin, right, forward, -w * 0.20f,
                 groundY + 1.35f, front + 0.12f, w * 0.44f, 2.3f, 0.06f,
                 DarkGlass);
+            for (int shelf = 0; shelf < 3; shelf++)
+                for (int item = 0; item < 4; item++)
+                    Box(ctx.B.Plain, origin, right, forward,
+                        -w * 0.38f + item * w * 0.12f,
+                        groundY + 0.65f + shelf * 0.62f, front + 0.07f,
+                        w * 0.085f, 0.42f, 0.04f,
+                        SignColors[rng.Next(SignColors.Length)]);
+            // Porta de vidro da loja + montantes da vitrine
+            Box(ctx.B.Glass, origin, right, forward, w * 0.30f,
+                groundY + 1.25f, front + 0.12f, w * 0.20f, 2.5f, 0.06f,
+                DarkGlass);
+            for (int mull = 0; mull < 4; mull++)
+                Box(ctx.B.Plain, origin, right, forward,
+                    -w * 0.42f + mull * w * 0.15f, groundY + 1.35f,
+                    front + 0.16f, 0.07f, 2.3f, 0.05f, FrameWhite);
+            // Placa perpendicular (bandeira) visivel ao longo da rua
+            Box(ctx.B.Plain, origin, right, forward, w * 0.47f,
+                groundY + 3.35f, front + 0.75f, 0.10f, 0.95f, 1.35f, sign);
             for (int s = -1; s <= 1; s += 2)
                 Box(ctx.B.Plaster, origin, right, forward, s * w * 0.46f,
                     groundY + 1.5f, front + 0.10f, 0.32f, 3.0f, 0.32f,
@@ -1208,7 +1561,6 @@ namespace GemeoDigital
             Box(ctx.B.Concrete, origin, right, forward, 0f, groundY + 3.05f,
                 front + 0.85f, w + 0.4f, 0.18f, 1.9f,
                 new Color(0.88f, 0.86f, 0.82f));
-            Color sign = SignColors[rng.Next(SignColors.Length)];
             Box(ctx.B.Plain, origin, right, forward, 0f, groundY + 3.55f,
                 front + 0.14f, w * 0.92f, 0.85f, 0.16f, sign);
             Box(ctx.B.Emissive, origin, right, forward, 0f, groundY + 3.55f,
@@ -1356,11 +1708,18 @@ namespace GemeoDigital
         private static void AddFrontWallAndGate(Ctx ctx, Vector3 origin,
                                                 Vector3 right, Vector3 forward,
                                                 float w, float front,
-                                                float groundY, Color wall)
+                                                float groundY, Color wall,
+                                                float centerToRoadCenter,
+                                                float halfRoad)
         {
             System.Random rng = ctx.Rng;
-            if (rng.NextDouble() < 0.22) return; // casa sem muro
-            float lotFront = front + 2.6f + (float)rng.NextDouble() * 1.6f;
+            if (rng.NextDouble() < 0.12) return; // casa sem muro
+            // Muro na linha da calcada (1,85 m da borda da rua), nunca
+            // dentro da rua/calcada — na v0.4 ele invadia a via.
+            float maxLotFront = centerToRoadCenter - halfRoad - 1.85f;
+            float lotFront = Mathf.Min(
+                front + 2.4f + (float)rng.NextDouble() * 1.4f, maxLotFront);
+            if (lotFront < front + 0.65f) return; // sem quintal p/ muro
             float wallH = 1.35f + (float)rng.NextDouble() * 0.65f;
             float gateW = 2.6f;
             float gateX = w * 0.22f;
@@ -1398,6 +1757,11 @@ namespace GemeoDigital
                     groundY + gateH * 0.5f, lotFront, 0.045f, gateH, 0.045f,
                     gateColor);
             }
+            // Caixa de medidor/correio no muro
+            Box(ctx.B.Plain, origin, right, forward,
+                gateX - gateW * 0.5f - 0.55f, groundY + 1.25f,
+                lotFront + 0.14f, 0.42f, 0.55f, 0.16f,
+                new Color(0.88f, 0.87f, 0.84f));
             // Pilares do portão com luminária
             for (int s = -1; s <= 1; s += 2)
             {
@@ -1616,30 +1980,41 @@ namespace GemeoDigital
                                        Vector3 forward, string text,
                                        float y, float z, float maxWidth)
         {
+            CreateTextLabel(ctx, P(origin, right, forward, 0f, y, z),
+                            forward, text, 0.62f, maxWidth, Color.white);
+        }
+
+        /// <summary>Texto 3D (TextMesh, fonte builtin, falha segura):
+        /// letreiro de POI, nome real de rua, PARE. forward = direcao
+        /// para onde o texto "olha" (quem le esta em +forward).</summary>
+        private static void CreateTextLabel(Ctx ctx, Vector3 position,
+                                            Vector3 forward, string text,
+                                            float height, float maxWidth,
+                                            Color color)
+        {
             if (string.IsNullOrEmpty(text)) return;
             Font font = SignFont;
-            if (font == null) return; // sem fonte, fica só a placa colorida
+            if (font == null) return; // sem fonte, fica so a placa colorida
             string label = text.Trim();
             if (label.Length > 42) label = label.Substring(0, 42);
 
             var go = new GameObject("Letreiro_" + label);
             go.transform.SetParent(ctx.Root, false);
-            go.transform.position = P(origin, right, forward, 0f, y, z);
-            // TextMesh lê de frente olhando para -Z do objeto
+            go.transform.position = position;
+            // TextMesh le de frente olhando para -Z do objeto
             go.transform.rotation = Quaternion.LookRotation(-forward,
                                                             Vector3.up);
             TextMesh tm = go.AddComponent<TextMesh>();
             tm.font = font;
             tm.text = label;
             tm.fontSize = 100;
-            float height = 0.62f;
             float estimatedWidth = height * 0.58f * label.Length;
             if (estimatedWidth > maxWidth)
                 height *= maxWidth / estimatedWidth;
             tm.characterSize = height / 10f; // fontSize 100 -> altura ~height
             tm.anchor = TextAnchor.MiddleCenter;
             tm.alignment = TextAlignment.Center;
-            tm.color = Color.white;
+            tm.color = color;
             MeshRenderer renderer = go.GetComponent<MeshRenderer>();
             if (renderer != null)
             {
@@ -1647,6 +2022,121 @@ namespace GemeoDigital
                 renderer.shadowCastingMode =
                     UnityEngine.Rendering.ShadowCastingMode.Off;
                 renderer.receiveShadows = false;
+            }
+        }
+
+        /// <summary>
+        /// Placas de rua com o nome REAL do OpenStreetMap (v0.5) +
+        /// placas de PARE em cruzamentos. Poste e placa vao nas meshes
+        /// combinadas; so o texto e TextMesh (2 por placa, costas com
+        /// costas, com culling proprio por bounds pequeno).
+        /// </summary>
+        private static void BuildStreetSigns(Ctx ctx)
+        {
+            int cap = ctx.Limit(44, 76, 116);
+            int placed = 0;
+            var seen = new HashSet<string>();
+            Color boardBlue = new Color(0.08f, 0.32f, 0.72f);
+            foreach (RoadPath road in RoadsByCenter(ctx))
+            {
+                if (placed >= cap) break;
+                if (string.IsNullOrEmpty(road.Name)) continue;
+                string name = road.Name.Trim();
+                if (name.Length < 3) continue;
+                // ponto da via mais perto do centro (placa onde o
+                // jogador realmente passa)
+                Vector3 best = road.Points[0];
+                float bestDist = float.MaxValue;
+                int bestIdx = 0;
+                for (int i = 0; i < road.Points.Count; i++)
+                {
+                    float d = Vector3.Distance(road.Points[i], ctx.Center);
+                    if (d < bestDist) { bestDist = d; best = road.Points[i]; bestIdx = i; }
+                }
+                if (bestDist > 1500f) continue;
+                // uma placa por nome a cada ~350 m
+                string key = name + "|" +
+                    Mathf.RoundToInt(best.x / 350f) + "|" +
+                    Mathf.RoundToInt(best.z / 350f);
+                if (!seen.Add(key)) continue;
+
+                Vector3 dir = bestIdx + 1 < road.Points.Count
+                    ? road.Points[bestIdx + 1] - best
+                    : best - road.Points[bestIdx - 1];
+                dir.y = 0f;
+                if (dir.sqrMagnitude < 0.01f) continue;
+                dir.Normalize();
+                Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                float halfRoad = RoadWidth(road.Type) * 0.5f;
+                Vector3 poleBase = OnGround(
+                    best + side * (halfRoad + 1.35f), -0.15f);
+                float poleH = 2.85f;
+                ctx.B.Plain.AddCylinder(poleBase, 0.045f, poleH, 7,
+                                        PoleColor);
+                float boardW = Mathf.Clamp(0.34f * name.Length, 1.7f, 3.4f);
+                Vector3 boardCenter = poleBase + Vector3.up * (poleH - 0.28f);
+                // placa ao longo da rua (le quem vem nos dois sentidos)
+                Box(ctx.B.Plain, boardCenter, dir, side, 0f, 0f, 0f,
+                    boardW, 0.44f, 0.05f, boardBlue);
+                Box(ctx.B.Plain, boardCenter, dir, side, 0f, 0.20f, 0f,
+                    boardW, 0.045f, 0.055f, FrameWhite);
+                Box(ctx.B.Plain, boardCenter, dir, side, 0f, -0.20f, 0f,
+                    boardW, 0.045f, 0.055f, FrameWhite);
+                CreateTextLabel(ctx, boardCenter + side * 0.045f, side,
+                                name, 0.30f, boardW - 0.15f, Color.white);
+                CreateTextLabel(ctx, boardCenter - side * 0.045f, -side,
+                                name, 0.30f, boardW - 0.15f, Color.white);
+                placed++;
+            }
+
+            // PARE (octogono vermelho) em cruzamentos perto do centro
+            int stopCap = ctx.Limit(18, 30, 46);
+            int stops = 0;
+            var degree = new Dictionary<long, int>();
+            var sample = new Dictionary<long, Vector3>();
+            var direction = new Dictionary<long, Vector3>();
+            var widths = new Dictionary<long, float>();
+            foreach (RoadPath road in ctx.Result.DrivableRoads)
+                for (int i = 0; i < road.Points.Count; i++)
+                {
+                    Vector3 p = road.Points[i];
+                    long k = NodeKey(p);
+                    int deg;
+                    degree.TryGetValue(k, out deg);
+                    degree[k] = deg + 1;
+                    if (!sample.ContainsKey(k))
+                    {
+                        sample[k] = p;
+                        widths[k] = RoadWidth(road.Type);
+                        Vector3 d = i + 1 < road.Points.Count
+                            ? road.Points[i + 1] - p : p - road.Points[i - 1];
+                        d.y = 0f;
+                        direction[k] = d.sqrMagnitude > 0.01f
+                            ? d.normalized : Vector3.forward;
+                    }
+                }
+            foreach (KeyValuePair<long, int> pair in degree)
+            {
+                if (stops >= stopCap) break;
+                if (pair.Value < 3) continue;
+                Vector3 center = sample[pair.Key];
+                if (Vector3.Distance(center, ctx.Center) > 1300f) continue;
+                if ((Math.Abs(HashOf(center)) % 3) != 1) continue;
+                Vector3 dir = direction[pair.Key];
+                Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                Vector3 poleBase = OnGround(
+                    center + dir * (widths[pair.Key] * 0.5f + 1.2f) +
+                    side * (widths[pair.Key] * 0.5f + 1.35f), -0.15f);
+                ctx.B.Plain.AddCylinder(poleBase, 0.04f, 2.6f, 7, PoleColor);
+                Vector3 signCenter = poleBase + Vector3.up * 2.35f;
+                ctx.B.Plain.AddDisc(signCenter, side, Vector3.up, 0.46f, 8,
+                                    FrameWhite);
+                ctx.B.Plain.AddDisc(signCenter - dir * 0.02f, side,
+                                    Vector3.up, 0.42f, 8,
+                                    new Color(0.82f, 0.10f, 0.10f));
+                CreateTextLabel(ctx, signCenter - dir * 0.05f, -dir,
+                                "PARE", 0.30f, 0.78f, Color.white);
+                stops++;
             }
         }
 
@@ -1737,13 +2227,64 @@ namespace GemeoDigital
             SignBand(ctx, origin, right, forward, 4.15f, 4.62f, 12f, trim);
             // Muro com grade + quadra ao lado
             for (int s = -1; s <= 1; s += 2)
+            {
                 Box(ctx.B.Plaster, origin, right, forward, s * 8.5f, 0.85f,
                     8.5f, 9f, 1.7f, 0.18f, wall * 0.95f);
+                Box(ctx.B.Concrete, origin, right, forward, s * 8.5f, 1.75f,
+                    8.5f, 9f, 0.10f, 0.30f, FrameWhite); // chapim
+                for (int bar = 0; bar < 12; bar++)
+                    Box(ctx.B.Plain, origin, right, forward,
+                        s * 8.5f - 4.2f + bar * 0.76f, 2.05f, 8.5f,
+                        0.04f, 0.55f, 0.04f, trim);
+            }
+            // Portao de grade + mastro com bandeira + arvores do patio
+            for (int bar = 0; bar < 7; bar++)
+                Box(ctx.B.Plain, origin, right, forward,
+                    -1.5f + bar * 0.5f, 1.15f, 8.5f, 0.05f, 2.1f, 0.05f,
+                    trim);
+            Box(ctx.B.Plain, origin, right, forward, 0f, 2.22f, 8.5f,
+                3.4f, 0.08f, 0.06f, trim);
+            Vector3 flagBase = P(origin, right, forward, -7.5f, 0.25f, 7f);
+            ctx.B.Plain.AddBeam(flagBase, flagBase + Vector3.up * 7f,
+                                0.045f, PoleColor, 6);
+            Vector3 flagTop = flagBase + Vector3.up * 6.9f;
+            ctx.B.Plain.AddQuad(flagTop, flagTop + right * 1.9f,
+                                flagTop + right * 1.9f - Vector3.up * 1.25f,
+                                flagTop - Vector3.up * 1.25f,
+                                new Color(0.10f, 0.55f, 0.28f), forward);
+            ctx.B.Plain.AddDisc(flagTop + right * 0.95f - Vector3.up * 0.62f,
+                                right, Vector3.up, 0.40f, 12,
+                                new Color(0.98f, 0.82f, 0.16f));
+            AddTree(ctx, P(origin, right, forward, 8f, 0.25f, 7f),
+                    ctx.Rng, 1.05f);
+            AddTree(ctx, P(origin, right, forward, -11f, 0.25f, 3f),
+                    ctx.Rng, 0.95f);
             Vector3 court = P(origin, right, forward, 17f, 0.28f, 2f);
             Box(ctx.B.Concrete, court, right, forward, 0f, 0f, 0f,
                 15f, 0.12f, 9f, new Color(0.55f, 0.68f, 0.62f));
             Box(ctx.B.Plain, court, right, forward, 0f, 0.08f, 0f,
                 0.12f, 0.03f, 9f, FrameWhite);
+            // linhas laterais/fundo + alambrado da quadra
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Box(ctx.B.Plain, court, right, forward, 0f, 0.08f, s * 4.3f,
+                    15f, 0.03f, 0.12f, FrameWhite);
+                Box(ctx.B.Plain, court, right, forward, s * 7.3f, 0.08f, 0f,
+                    0.12f, 0.03f, 9f, FrameWhite);
+                for (int post = 0; post < 6; post++)
+                {
+                    Vector3 postPos = P(court, right, forward,
+                                        -7.5f + post * 3f, 0f, s * 4.7f);
+                    ctx.B.Plain.AddBeam(postPos,
+                                        postPos + Vector3.up * 3.2f,
+                                        0.035f, PoleColor, 5);
+                }
+                Vector3 railA = P(court, right, forward, -7.5f, 3.2f,
+                                  s * 4.7f);
+                Vector3 railB = P(court, right, forward, 7.5f, 3.2f,
+                                  s * 4.7f);
+                ctx.B.Wire.AddBeam(railA, railB, 0.02f, WireColor, 4);
+            }
             ctx.B.Plain.AddDisc(court + Vector3.up * 0.08f, right, forward,
                                 1.6f, 16, new Color(0.92f, 0.92f, 0.90f));
             for (int s = -1; s <= 1; s += 2)
@@ -1912,6 +2453,24 @@ namespace GemeoDigital
                                     Mathf.Sin(ang) * radius);
                 if (i % 3 == 0) AddPalm(ctx, treePos, ctx.Rng);
                 else AddTree(ctx, treePos, ctx.Rng, 1.15f);
+            }
+            // Canteiros gramados com flores ao redor do coreto
+            for (int i = 0; i < 6; i++)
+            {
+                float ang = i * Mathf.PI * 2f / 6f + 0.15f;
+                Vector3 bedPos = P(origin, right, forward,
+                                   Mathf.Cos(ang) * 6.2f, 0.42f,
+                                   Mathf.Sin(ang) * 6.2f);
+                ctx.B.Terrain.AddDisc(bedPos, right, forward, 1.9f, 14,
+                                      new Color(0.42f, 0.72f, 0.36f));
+                for (int flower = 0; flower < 7; flower++)
+                {
+                    float fa = flower * 2.4f + i;
+                    Vector3 fp = bedPos + new Vector3(
+                        Mathf.Cos(fa) * 1.15f, 0.16f, Mathf.Sin(fa) * 1.15f);
+                    ctx.B.Plain.AddSphere(fp, 0.15f, 6, 4,
+                        SignColors[(i + flower) % SignColors.Length]);
+                }
             }
             // Placa com o nome na entrada da praça
             Box(ctx.B.Plaster, origin, right, forward, 0f, 1.3f, 9.5f,
@@ -2153,9 +2712,9 @@ namespace GemeoDigital
 
         private static void BuildPolesAndWires(Ctx ctx)
         {
-            int cap = ctx.Limit(200, 340, 520);
+            int cap = ctx.Limit(240, 400, 600);
             int placed = 0;
-            foreach (RoadPath road in ctx.Result.DrivableRoads)
+            foreach (RoadPath road in RoadsByCenter(ctx))
             {
                 if (placed >= cap) break;
                 if (road.Type == "service" || road.Type == "living_street")
@@ -2176,7 +2735,7 @@ namespace GemeoDigital
                     if (segLen < 0.05f) continue;
                     dir /= segLen;
                     distSincePole += segLen;
-                    if (distSincePole < 38f) continue;
+                    if (distSincePole < 33f) continue;
                     distSincePole = 0f;
 
                     Vector3 streetPoint = b;
@@ -2186,8 +2745,10 @@ namespace GemeoDigital
                         continue;
                     }
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                    // poste na calcada, junto ao meio-fio (v0.5; antes
+                    // ficava dentro do quintal/muro das casas)
                     Vector3 poleBase = streetPoint +
-                                       side * (sideSign * (halfRoad + 2.1f));
+                                       side * (sideSign * (halfRoad + 1.15f));
                     poleBase = OnGround(poleBase, -0.2f);
                     float poleH = 8.5f + (float)ctx.Rng.NextDouble() * 1.2f;
                     Vector3 top = poleBase + Vector3.up * poleH;
@@ -2228,7 +2789,7 @@ namespace GemeoDigital
                         AddWire(ctx, prevTop - Vector3.up * 1.9f,
                                 top - Vector3.up * 1.9f, 1.15f);
                         // Ramal cruzando a rua para o outro lado (denso!)
-                        if (placed % 3 == 0)
+                        if (placed % 2 == 0)
                         {
                             Vector3 across = streetPoint -
                                 side * (sideSign * (halfRoad + 6f));
@@ -2265,11 +2826,11 @@ namespace GemeoDigital
         private static void BuildVegetation(Ctx ctx)
         {
             System.Random rng = ctx.Rng;
-            int treeCap = ctx.Limit(260, 480, 800);
+            int treeCap = ctx.Limit(330, 560, 900);
             int trees = 0;
 
             // Árvores de rua (calçada) ao longo das vias
-            foreach (RoadPath road in ctx.Result.DrivableRoads)
+            foreach (RoadPath road in RoadsByCenter(ctx))
             {
                 if (trees >= treeCap) break;
                 if (road.Type == "service") continue;
@@ -2283,13 +2844,14 @@ namespace GemeoDigital
                     if (segLen < 0.05f) continue;
                     dir /= segLen;
                     distSince += segLen;
-                    if (distSince < 34f) continue;
+                    if (distSince < 27f) continue;
                     distSince = 0f;
-                    if (rng.NextDouble() < 0.45) continue;
+                    if (rng.NextDouble() < 0.38) continue;
                     if (Vector3.Distance(b, ctx.Center) > 1600f) continue;
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
                     int s = rng.NextDouble() < 0.5 ? -1 : 1;
-                    Vector3 pos = b + side * (s * (halfRoad + 3.4f));
+                    // canteiro da calcada (antes: dentro do quintal)
+                    Vector3 pos = b + side * (s * (halfRoad + 1.05f));
                     pos = OnGround(pos, -0.1f);
                     if (rng.NextDouble() < 0.14) AddPalm(ctx, pos, rng);
                     else AddTree(ctx, pos, rng, 0.9f + (float)rng.NextDouble() * 0.5f);
@@ -2298,7 +2860,7 @@ namespace GemeoDigital
             }
 
             // Mata/pasto arborizado fora das ruas (morros inclusive)
-            int wildCap = ctx.Limit(180, 380, 700);
+            int wildCap = ctx.Limit(230, 460, 820);
             int wild = 0;
             for (int attempt = 0; attempt < wildCap * 4 && wild < wildCap; attempt++)
             {
@@ -2318,21 +2880,48 @@ namespace GemeoDigital
             }
             ctx.Result.TreeCount = trees + wild;
 
-            // Arbustos perto das ruas
-            int bushCap = ctx.Limit(160, 320, 560);
-            for (int i = 0; i < bushCap; i++)
+            // Arbustos ao longo das ruas (canteiro/quintal da frente),
+            // em camadas de 2-3 bolhas menores (v0.5: nada de esfera
+            // gigante facetada sozinha no gramado)
+            int bushCap = ctx.Limit(220, 420, 720);
+            int bushes = 0;
+            foreach (RoadPath road in RoadsByCenter(ctx))
             {
-                float angle = (float)rng.NextDouble() * Mathf.PI * 2f;
-                float radius = 60f + (float)rng.NextDouble() * 1250f;
-                Vector3 pos = ctx.Center + new Vector3(
-                    Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
-                if (NearRoad(ctx, pos, 4.5f)) continue;
-                pos = OnGround(pos, 0f);
-                float r = 0.55f + (float)rng.NextDouble() * 0.75f;
-                Color leaf = Color.Lerp(LeafA, LeafB, (float)rng.NextDouble());
-                ctx.B.Plain.AddSphereScaled(
-                    pos + Vector3.up * r * 0.62f,
-                    new Vector3(r, r * 0.72f, r), 7, 4, leaf);
+                if (bushes >= bushCap) break;
+                if (road.Type == "service") continue;
+                float halfRoad = RoadWidth(road.Type) * 0.5f;
+                float distSince = (float)rng.NextDouble() * 18f;
+                for (int i = 0; i < road.Points.Count - 1 && bushes < bushCap; i++)
+                {
+                    Vector3 a = road.Points[i], b = road.Points[i + 1];
+                    Vector3 dir = b - a; dir.y = 0f;
+                    float segLen = dir.magnitude;
+                    if (segLen < 0.05f) continue;
+                    dir /= segLen;
+                    distSince += segLen;
+                    if (distSince < 15f) continue;
+                    distSince = 0f;
+                    if (rng.NextDouble() < 0.45) continue;
+                    if (Vector3.Distance(b, ctx.Center) > 1400f) continue;
+                    Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                    int s = rng.NextDouble() < 0.5 ? -1 : 1;
+                    Vector3 pos = b + side * (s * (halfRoad + 2.15f +
+                        (float)rng.NextDouble() * 1.1f));
+                    pos = OnGround(pos, 0f);
+                    int blobs = 2 + rng.Next(2);
+                    for (int blob = 0; blob < blobs; blob++)
+                    {
+                        float r = 0.34f + (float)rng.NextDouble() * 0.38f;
+                        Vector3 bp = pos + dir * (blob - 1) * 0.55f +
+                            side * (float)(rng.NextDouble() - 0.5) * 0.4f;
+                        Color leaf = Color.Lerp(LeafA, LeafSun,
+                                                (float)rng.NextDouble());
+                        ctx.B.Plain.AddSphereScaled(
+                            bp + Vector3.up * r * 0.68f,
+                            new Vector3(r, r * 0.74f, r), 7, 4, leaf);
+                    }
+                    bushes++;
+                }
             }
 
             BuildGrassTufts(ctx);
@@ -2358,21 +2947,24 @@ namespace GemeoDigital
                 ctx.B.Bark.AddBeam(crownBase - Vector3.up * 0.3f, end,
                                    0.07f * scale, TrunkColor * 0.9f, 5);
             }
-            int blobs = 4 + rng.Next(3);
+            int blobs = 5 + rng.Next(3);
             for (int i = 0; i < blobs; i++)
             {
                 float ang = i * Mathf.PI * 2f / blobs +
-                            (float)rng.NextDouble() * 0.8f;
-                float ringR = (i == 0 ? 0f : 1.15f) * scale;
+                            (float)rng.NextDouble() * 0.9f;
+                float ringR = (i == 0 ? 0f
+                    : 0.95f + (float)rng.NextDouble() * 0.65f) * scale;
                 Vector3 center = crownBase + new Vector3(
                     Mathf.Cos(ang) * ringR,
-                    (1.15f + (i == 0 ? 0.85f : 0f) +
-                     (float)rng.NextDouble() * 0.5f) * scale,
+                    (1.10f + (i == 0 ? 0.95f : 0f) +
+                     (float)rng.NextDouble() * 0.65f) * scale,
                     Mathf.Sin(ang) * ringR);
-                float r = (1.55f + (float)rng.NextDouble() * 0.85f) * scale;
+                float r = (i == 0 ? 1.75f
+                    : 1.15f + (float)rng.NextDouble() * 0.75f) * scale;
                 Color leaf = Color.Lerp(LeafA, LeafDry,
-                                        (float)rng.NextDouble() * 0.55f);
-                if (i % 2 == 0) leaf = Color.Lerp(leaf, LeafB, 0.5f);
+                                        (float)rng.NextDouble() * 0.45f);
+                if (i == 0) leaf = Color.Lerp(leaf, LeafSun, 0.55f);
+                else if (i % 2 == 0) leaf = Color.Lerp(leaf, LeafB, 0.5f);
                 ctx.B.Plain.AddSphereScaled(center,
                     new Vector3(r, r * 0.78f, r), 8, 5, leaf);
             }
@@ -2438,8 +3030,49 @@ namespace GemeoDigital
         private static void BuildGrassTufts(Ctx ctx)
         {
             System.Random rng = ctx.Rng;
-            int cap = ctx.Limit(1400, 3800, 8000);
+            int cap = ctx.Limit(1900, 4600, 9200);
             int placed = 0;
+            // Metade ao longo das ruas (pe do muro/calcada, onde o
+            // jogador ve), metade espalhada no entorno.
+            foreach (RoadPath road in RoadsByCenter(ctx))
+            {
+                if (placed >= cap / 2) break;
+                float halfRoad = RoadWidth(road.Type) * 0.5f;
+                for (int i = 0; i < road.Points.Count - 1 &&
+                                placed < cap / 2; i++)
+                {
+                    Vector3 a = road.Points[i], b = road.Points[i + 1];
+                    Vector3 dir = b - a; dir.y = 0f;
+                    float segLen = dir.magnitude;
+                    if (segLen < 0.05f) continue;
+                    dir /= segLen;
+                    Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+                    for (float d = 0f; d < segLen && placed < cap / 2; d += 4.5f)
+                    {
+                        if (rng.NextDouble() < 0.45) continue;
+                        Vector3 streetPoint = a + dir * d;
+                        if (Vector3.Distance(streetPoint, ctx.Center) > 1300f)
+                            continue;
+                        int s = rng.NextDouble() < 0.5 ? -1 : 1;
+                        Vector3 pos = streetPoint + side *
+                            (s * (halfRoad + 1.75f +
+                                  (float)rng.NextDouble() * 1.6f));
+                        pos = OnGround(pos, -0.03f);
+                        float size = 0.5f + (float)rng.NextDouble() * 0.5f;
+                        float rot = (float)rng.NextDouble() * Mathf.PI;
+                        Vector3 dirA = new Vector3(Mathf.Cos(rot), 0f,
+                                                   Mathf.Sin(rot));
+                        Vector3 dirB = new Vector3(-dirA.z, 0f, dirA.x);
+                        Color tint = Color.Lerp(
+                            new Color(0.80f, 1.0f, 0.70f),
+                            new Color(1.12f, 1.02f, 0.58f),
+                            (float)rng.NextDouble());
+                        AddTuftQuad(ctx, pos, dirA, size, tint);
+                        AddTuftQuad(ctx, pos, dirB, size, tint * 0.94f);
+                        placed++;
+                    }
+                }
+            }
             for (int attempt = 0; attempt < cap * 3 && placed < cap; attempt++)
             {
                 float angle = (float)rng.NextDouble() * Mathf.PI * 2f;
@@ -2481,14 +3114,14 @@ namespace GemeoDigital
         private static void BuildParkedCars(Ctx ctx)
         {
             System.Random rng = ctx.Rng;
-            int cap = ctx.Limit(34, 75, 130);
+            int cap = ctx.Limit(52, 96, 152);
             int placed = 0;
             CarType[] types =
             {
                 CarType.Hatch, CarType.Hatch, CarType.Sedan, CarType.Sedan,
                 CarType.Pickup, CarType.Suv, CarType.Hatch, CarType.Van,
             };
-            foreach (RoadPath road in ctx.Result.DrivableRoads)
+            foreach (RoadPath road in RoadsByCenter(ctx))
             {
                 if (placed >= cap) break;
                 if (road.Type == "service" || road.Type == "living_street" ||
@@ -2504,9 +3137,9 @@ namespace GemeoDigital
                     if (segLen < 0.05f) continue;
                     dir /= segLen;
                     distSince += segLen;
-                    if (distSince < 26f) continue;
+                    if (distSince < 19f) continue;
                     distSince = 0f;
-                    if (rng.NextDouble() < 0.42) continue;
+                    if (rng.NextDouble() < 0.34) continue;
                     if (Vector3.Distance(b, ctx.Center) > 1350f) continue;
 
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
@@ -2524,8 +3157,13 @@ namespace GemeoDigital
                     else if (roll < 0.80) colorIndex = 2;      // cinza
                     else colorIndex = rng.Next(CarFactory.PaintColors.Length);
 
-                    GameObject car = CarFactory.CreateCar(type, colorIndex,
-                                                          false, false);
+                    // moto estacionada na calcada as vezes (interior!),
+                    // sem piloto e inclinada no pezinho
+                    bool parkedMoto = rng.NextDouble() < 0.14;
+                    GameObject car = parkedMoto
+                        ? CarFactory.CreateMotorcycle(colorIndex, false)
+                        : CarFactory.CreateCar(type, colorIndex,
+                                               false, false);
                     car.transform.SetParent(ctx.Root, false);
                     car.transform.position = pos;
                     Vector3 facing = s > 0 ? dir : -dir;
@@ -2535,6 +3173,9 @@ namespace GemeoDigital
                         Mathf.Clamp((aheadY - pos.y) / 3f, -0.35f, 0.35f);
                     car.transform.rotation = Quaternion.LookRotation(
                         lookDir.normalized, Vector3.up);
+                    if (parkedMoto)
+                        car.transform.rotation *=
+                            Quaternion.Euler(0f, 0f, 9f);
                     placed++;
                 }
             }

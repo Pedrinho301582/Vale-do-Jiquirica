@@ -68,6 +68,18 @@ namespace GemeoDigital
                                   Color color, Vector3 normal,
                                   Vector2 uvA, Vector2 uvB, Vector2 uvC)
         {
+            AddTriangleShaded(a, b, c, color, color, color,
+                              normal, normal, normal, uvA, uvB, uvC);
+        }
+
+        /// <summary>Triangulo com cor e normal por vertice (v0.5):
+        /// terreno suave sem facetas de cor/luz entre celulas.</summary>
+        public void AddTriangleShaded(Vector3 a, Vector3 b, Vector3 c,
+                                      Color colorA, Color colorB, Color colorC,
+                                      Vector3 normalA, Vector3 normalB,
+                                      Vector3 normalC,
+                                      Vector2 uvA, Vector2 uvB, Vector2 uvC)
+        {
             if (CellSize > 0f)
             {
                 Vector3 centroid = (a + b + c) / 3f;
@@ -81,16 +93,33 @@ namespace GemeoDigital
                     cell = new MeshBuilder { UvScale = UvScale };
                     _cells[key] = cell;
                 }
-                cell.AddTriangleUv(a, b, c, color, normal, uvA, uvB, uvC);
+                cell.AddTriangleShaded(a, b, c, colorA, colorB, colorC,
+                                       normalA, normalB, normalC,
+                                       uvA, uvB, uvC);
                 return;
             }
             if (_verts.Count + 3 > MaxVertsPerMesh) Flush();
             int i = _verts.Count;
             _verts.Add(a); _verts.Add(b); _verts.Add(c);
-            _normals.Add(normal); _normals.Add(normal); _normals.Add(normal);
-            _colors.Add(color); _colors.Add(color); _colors.Add(color);
+            _normals.Add(normalA); _normals.Add(normalB); _normals.Add(normalC);
+            _colors.Add(colorA); _colors.Add(colorB); _colors.Add(colorC);
             _uvs.Add(uvA); _uvs.Add(uvB); _uvs.Add(uvC);
             _tris.Add(i); _tris.Add(i + 1); _tris.Add(i + 2);
+        }
+
+        /// <summary>Quadrilatero a-b-c-d com cor/normal/UV por vertice.</summary>
+        public void AddQuadShaded(Vector3 a, Vector3 b, Vector3 c, Vector3 d,
+                                  Color colorA, Color colorB,
+                                  Color colorC, Color colorD,
+                                  Vector3 normalA, Vector3 normalB,
+                                  Vector3 normalC, Vector3 normalD,
+                                  Vector2 uvA, Vector2 uvB,
+                                  Vector2 uvC, Vector2 uvD)
+        {
+            AddTriangleShaded(a, b, c, colorA, colorB, colorC,
+                              normalA, normalB, normalC, uvA, uvB, uvC);
+            AddTriangleShaded(a, c, d, colorA, colorC, colorD,
+                              normalA, normalC, normalD, uvA, uvC, uvD);
         }
 
         /// <summary>Quadrilátero a-b-c-d (em ordem ao redor da forma).</summary>
