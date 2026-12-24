@@ -18,7 +18,11 @@ namespace GemeoDigital
     public class PlayerController : MonoBehaviour
     {
         public bool Flying;
-        public float WalkSpeed = 6f;      // m/s
+        // Auditoria de escala 20/12: andar era 6 m/s = 21,6 km/h
+        // (corrida de atleta), o que encolhia a cidade percebida.
+        // Agora o joystick cheio e passo apressado de verdade
+        // (2,4 m/s = 8,6 km/h); o botao rapido corre (~6,7 m/s).
+        public float WalkSpeed = 2.4f;    // m/s
         public float FlySpeed = 28f;      // m/s
         public float EyeHeight = 1.7f;
         public float MouseSensitivity = 2.4f;
@@ -268,7 +272,8 @@ namespace GemeoDigital
         private void Move(Vector2 move, float vertical, bool fast)
         {
             if (move.sqrMagnitude > 1f) move.Normalize();
-            float speed = (Flying ? FlySpeed : WalkSpeed) * (fast ? 3.2f : 1f);
+            float speed = (Flying ? FlySpeed : WalkSpeed) *
+                          (fast ? (Flying ? 3.2f : 2.8f) : 1f);
             float dt = Time.deltaTime;
 
             Quaternion yawRot = Quaternion.Euler(0f, _yaw, 0f);

@@ -30,6 +30,22 @@ namespace GemeoDigital
         {
             get { return Instance != null && Instance._bus != null; }
         }
+        /// <summary>Ônibus do João p/ o tráfego frear atrás dele
+        /// em vez de atravessar (22/12).</summary>
+        public static Vector3 BusPosition
+        {
+            get { return IsDriving ? Instance._bus.transform.position
+                                   : Vector3.zero; }
+        }
+        public static Vector3 BusForward
+        {
+            get { return IsDriving ? Instance._bus.transform.forward
+                                   : Vector3.forward; }
+        }
+        public static float BusSpeed
+        {
+            get { return IsDriving ? Instance._speed : 0f; }
+        }
 
         private GameObject _bus;
         private CarVisual _visual;
@@ -54,7 +70,7 @@ namespace GemeoDigital
         private Texture2D _wheelTex;
 
         private const float MaxSpeed = 22.2f;    // 80 km/h
-        private const float MaxReverse = -6.0f;  // ~22 km/h de ré
+        private const float MaxReverse = -3.6f;  // ~13 km/h de ré
         private const float WheelBase = 6.20f;
 
         private void Awake()
@@ -127,7 +143,7 @@ namespace GemeoDigital
                 CollisionWorld.ResolveCircle(ref pos, pos, 0.38f,
                     pos.y - 1.7f, pos.y + 0.1f, out exitPush);
                 if (boot != null && boot.MainCamera != null)
-                    boot.MainCamera.fieldOfView = 68f;
+                    boot.MainCamera.fieldOfView = 62f;
                 if (boot != null && boot.Player != null)
                 {
                     boot.Player.InputLocked = false;
@@ -154,7 +170,7 @@ namespace GemeoDigital
             if (boot != null && boot.Player != null)
                 boot.Player.InputLocked = false;
             if (boot != null && boot.MainCamera != null)
-                boot.MainCamera.fieldOfView = 68f;
+                boot.MainCamera.fieldOfView = 62f;
         }
 
         private void Update()
@@ -187,18 +203,28 @@ namespace GemeoDigital
             bool doorBlocks = _door01 > 0.25f;
             if (throttle > 0f && !doorBlocks)
             {
-                float accel = 3.4f * (1f - Mathf.Clamp01(_speed / MaxSpeed) * 0.75f);
+                // 22/12: arrancada de ônibus (antes 3,4 m/s2, carro
+                // esporte) e curva que deixa chegar aos 80 — com o
+                // arrasto antigo o equilíbrio parava em ~64 km/h.
+                float accel = 2.4f * (1f - Mathf.Clamp01(_speed / MaxSpeed) * 0.55f);
                 _speed += accel * throttle * dt;
             }
             else if (throttle < 0f)
             {
-                // Freio forte andando para frente; ré devagar parado.
-                float rate = _speed > 0.4f ? 7.5f : 2.2f;
+                // Freio de ônibus andando p/ frente (antes 7,5 =
+                // 0,76 g); ré devagar parado.
+                float rate = _speed > 0.4f ? 5.2f : 1.4f;
                 _speed += rate * throttle * dt;
             }
             // Resistência do ar/rolamento: solta o pedal e ele para.
-            _speed = Mathf.MoveTowards(_speed, 0f, dt * (0.55f +
-                     Mathf.Abs(_speed) * 0.045f));
+            _speed = Mathf.MoveTowards(_speed, 0f, dt * (0.25f +
+                     Mathf.Abs(_speed) * 0.020f));
+            // Painel vivo conta AQUI, uma vez por frame (antes era
+            // dentro do OnGUI: 2+ chamadas/frame contavam em dobro
+            // e só na câmera interna).
+            _fuel = Mathf.Max(0.05f,
+                _fuel - Mathf.Abs(_speed) * dt * 0.00004f);
+            _odometerKm += Mathf.Abs(_speed) * dt / 1000f;
             _speed = Mathf.Clamp(_speed, MaxReverse, MaxSpeed);
 
             // Direção: esterço máximo cai com a velocidade (ônibus
@@ -284,9 +310,13 @@ namespace GemeoDigital
                             _wheelSpin, front ? steerDeg : 0f, 0f);
                     }
                 _visual.SetBrake(throttle < 0f && _speed > 0.2f);
+                // Volante 3D da cabine segue a mão do João (antes só
+                // reagia à curva: parado esterçando, ele não mexia).
+                _visual.SetSteeringWheelAngle(-_steer * 160f);
                 bool blink = (Time.time * 1.6f) % 1f < 0.55f;
                 _visual.SetIndicator(
-                    _steer > 0.45f ? 1 : _steer < -0.45f ? -1 : 0, blink);
+                    _steerTarget > 0.35f ? 1
+                    : _steerTarget < -0.35f ? -1 : 0, blink);
                 _door01 = Mathf.MoveTowards(_door01, _doorOpen ? 1f : 0f,
                                             dt * 1.7f);
                 _visual.SetDoorOpen(_door01);
@@ -302,7 +332,7 @@ namespace GemeoDigital
             // estrada dos simuladores), volta ao sair do ônibus.
             if (boot.MainCamera != null)
             {
-                float targetFov = 68f + Mathf.Clamp01(
+                float targetFov = 64f + Mathf.Clamp01(
                     Mathf.Abs(_speed) / MaxSpeed) * 7f;
                 boot.MainCamera.fieldOfView = Mathf.Lerp(
                     boot.MainCamera.fieldOfView, targetFov,
@@ -326,8 +356,11 @@ namespace GemeoDigital
             else
             {
                 // Câmera externa atrás e acima, suave.
-                Vector3 back = busPos - busRot * Vector3.forward * 14.5f +
-                               Vector3.up * 6.2f;
+                // Auditoria 20/12: 14,5 m atras e 6,2 m acima fazia o
+                // onibus de 10,5 m parecer miniatura. Mais perto e
+                // mais baixo, ele volta a ter o tamanho dele.
+                Vector3 back = busPos - busRot * Vector3.forward * 11.5f +
+                               Vector3.up * 4.6f;
                 float minY = TerrainHeight.Sample(back.x, back.z) + 2.2f;
                 if (back.y < minY) back.y = minY;
                 // Câmera externa não entra na parede da casa atrás.
@@ -336,7 +369,7 @@ namespace GemeoDigital
                     back.y - 1.7f, back.y + 0.4f, out camPush);
                 player.position = Vector3.Lerp(player.position, back,
                                                Mathf.Clamp01(Time.deltaTime * 4.5f));
-                Vector3 lookAt = busPos + busRot * Vector3.forward * 9f +
+                Vector3 lookAt = busPos + busRot * Vector3.forward * 7f +
                                  Vector3.up * 1.6f;
                 Vector3 dir = lookAt - player.position;
                 if (dir.sqrMagnitude > 0.01f)
@@ -539,9 +572,6 @@ namespace GemeoDigital
         /// ao dirigir, desenhado em código.</summary>
         private void DrawLiveDashboard(float s, float kmh, string gear)
         {
-            _fuel = Mathf.Max(0.05f,
-                _fuel - Mathf.Abs(_speed) * Time.deltaTime * 0.00004f);
-            _odometerKm += Mathf.Abs(_speed) * Time.deltaTime / 1000f;
             float rpm = 650f + Mathf.Clamp01(kmh / 80f) * 1650f +
                         Mathf.Abs(TouchThrottle) * 350f;
             float temp = 82f + Mathf.Clamp01(kmh / 80f) * 14f;

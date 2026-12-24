@@ -114,6 +114,7 @@ namespace GemeoDigital
         private int _lastMinute = -1;
         private int _lastProbeHour = -1;
         private Vector3 _probePos;
+        private float _probeWet; // umidade quando o probe rendeu
         private float _probeTimer;
         private bool _cityLoadedOnce;
 
@@ -325,7 +326,10 @@ namespace GemeoDigital
             _camera = camGo.AddComponent<Camera>();
             _camera.nearClipPlane = 0.3f;
             _camera.farClipPlane = 8000f;
-            _camera.fieldOfView = 68f;
+            // Auditoria 20/12: 68 graus verticais = ~112 horizontais
+            // no celular (20:9), periferia esticada. 62 = ~106, ainda
+            // amplo para dirigir, sem deformar a escala das fachadas.
+            _camera.fieldOfView = 62f;
             _camera.backgroundColor = Srgb(0.62f, 0.78f, 0.94f);
             _camera.clearFlags = CameraClearFlags.Skybox;
             _camera.allowMSAA = true;
@@ -468,6 +472,7 @@ namespace GemeoDigital
             Vector3 pos = Player.transform.position;
             _probe.transform.position = new Vector3(pos.x, pos.y + 25f, pos.z);
             _probePos = _probe.transform.position;
+            _probeWet = _wetAmount;
             _probe.RenderProbe();
         }
 
@@ -610,7 +615,10 @@ namespace GemeoDigital
             _rain = rainGo.AddComponent<ParticleSystem>();
             ParticleSystem.MainModule main = _rain.main;
             main.loop = true;
-            main.startLifetime = 1.15f;
+            // 22/12: vida 1,15 s a 22 m/s = caia 25,3 m e morria
+            // a ~2,4 m do chao (na altura da cabeca). 1,5 s chega
+            // ao chao mesmo com a camera externa do onibus.
+            main.startLifetime = 1.5f;
             main.startSpeed = 0f;
             main.startSize = 0.035f;
             main.startColor = new Color(0.75f, 0.85f, 1.0f, 0.38f);
@@ -621,7 +629,9 @@ namespace GemeoDigital
             emission.rateOverTime = 0f;
             ParticleSystem.ShapeModule shape = _rain.shape;
             shape.shapeType = ParticleSystemShapeType.Box;
-            shape.scale = new Vector3(70f, 1f, 70f);
+            // Caixa menor + taxa maior: chuva densa perto do
+            // jogador em vez de rala num quarteirao inteiro.
+            shape.scale = new Vector3(48f, 1f, 48f);
             ParticleSystem.VelocityOverLifetimeModule velocity =
                 _rain.velocityOverLifetime;
             velocity.enabled = true;
@@ -875,9 +885,10 @@ namespace GemeoDigital
             {
                 _probeTimer = 2f;
                 if (_cityLoadedOnce && Player != null &&
-                    Vector3.Distance(Player.transform.position,
-                                     _probePos) > 200f)
-                    RefreshProbe();
+                    (Vector3.Distance(Player.transform.position,
+                                      _probePos) > 200f ||
+                     Mathf.Abs(_wetAmount - _probeWet) > 0.5f))
+                    RefreshProbe(); // rua molhou/secou: reflexo novo
             }
             _poiTimer -= Time.deltaTime;
             if (_poiTimer <= 0f)
@@ -1164,8 +1175,11 @@ namespace GemeoDigital
             cloudTint.a = 0.96f;
             MaterialFactory.SetCloudTint(cloudTint);
 
-            // Janelas/postes/faróis acendem à noite
-            MaterialFactory.SetNightFactor(nightFactor);
+            // Janelas/postes/faróis acendem à noite; na chuva de
+            // dia o farol acende tambem (lei e costume no Brasil),
+            // junto com poste em tempo fechado.
+            MaterialFactory.SetNightFactor(Mathf.Max(nightFactor,
+                                                     _rainAmount * 0.6f));
 
             // Sol global p/ shaders simples (fallback, nuvem, capim)
             // Névoa fecha sob nuvem/chuva (escala sobre a base da
@@ -1206,7 +1220,7 @@ namespace GemeoDigital
             {
                 ParticleSystem.EmissionModule emission = _rain.emission;
                 emission.enabled = _rainAmount > 0.02f;
-                emission.rateOverTime = _rainAmount * 900f;
+                emission.rateOverTime = _rainAmount * 1500f;
             }
 
             MaterialFactory.SetSun(sunDir,

@@ -67,6 +67,13 @@ namespace GemeoDigital
             public float StopTimer;
             public float StopCooldown;
             public float DoorOpen01;
+            // 22/12: medidas reais p/ folga de frenagem e desvio
+            // de estacionado; PrevDistStop p/ parar no ponto mais
+            // proximo da rota (antes parava ~53 m antes da escola).
+            public float HalfLength;
+            public float HalfWidth;
+            public float LateralShift;
+            public float PrevDistStop = float.MaxValue;
         }
 
         private class StopPoint
@@ -81,6 +88,7 @@ namespace GemeoDigital
         private Transform _player;
         private Vector3 _cityCenter;
         private bool _running;
+        private float _cullTimer; // 23/12: culling de distancia
         private string _cityName = "Mutuípe";
         private readonly List<StopPoint> _schoolStops = new List<StopPoint>();
         private readonly List<StopPoint> _urbanStops = new List<StopPoint>();
@@ -347,6 +355,33 @@ namespace GemeoDigital
                 Speed = 0f,
                 StopCooldown = 20f,
             };
+            switch (type)
+            {
+                case CarType.Sedan:
+                    agent.HalfLength = 2.35f; agent.HalfWidth = 0.90f;
+                    break;
+                case CarType.Pickup:
+                    agent.HalfLength = 2.66f; agent.HalfWidth = 0.94f;
+                    break;
+                case CarType.Suv:
+                    agent.HalfLength = 2.30f; agent.HalfWidth = 0.94f;
+                    break;
+                case CarType.Van:
+                    agent.HalfLength = 2.68f; agent.HalfWidth = 0.99f;
+                    break;
+                case CarType.Motorcycle:
+                    agent.HalfLength = 1.03f; agent.HalfWidth = 0.34f;
+                    break;
+                case CarType.SchoolBus:
+                    agent.HalfLength = 4.80f; agent.HalfWidth = 1.23f;
+                    break;
+                case CarType.Bus:
+                    agent.HalfLength = 5.25f; agent.HalfWidth = 1.25f;
+                    break;
+                default: // Hatch
+                    agent.HalfLength = 2.01f; agent.HalfWidth = 0.87f;
+                    break;
+            }
             int stopCount = agent.IsUrbanBus ? _urbanStops.Count
                                              : _schoolStops.Count;
             agent.StopIndex = rng.Next(0, Math.Max(1, stopCount));
@@ -414,12 +449,16 @@ namespace GemeoDigital
                 case "living_street": case "service": kmh = 16f; break;
                 default: kmh = 30f; break;
             }
+            if (agent.IsMotorcycle) kmh *= 1.12f;
+            float variation = 0.85f + (float)agent.Rng.NextDouble() * 0.3f;
+            kmh *= variation;
+            // Tetos DEPOIS da variação (antes o escolar chegava a
+            // 39 e a moto a 60 km/h na rua residencial).
             if (agent.IsStreetView) kmh = Mathf.Min(kmh, 30f); // ele vai devagar, fotografando
             if (agent.IsSchoolBus) kmh = Mathf.Min(kmh, 34f); // ônibus escolar, sem pressa
             if (agent.IsUrbanBus) kmh = Mathf.Min(kmh, 36f); // urbano: ritmo de linha
-            if (agent.IsMotorcycle) kmh = Mathf.Min(kmh * 1.12f, 52f);
-            float variation = 0.85f + (float)agent.Rng.NextDouble() * 0.3f;
-            return kmh / 3.6f * variation;
+            if (agent.IsMotorcycle) kmh = Mathf.Min(kmh, 52f);
+            return kmh / 3.6f;
         }
 
         /// <summary>Ponto deslocado para a mão direita da via.</summary>
@@ -439,6 +478,25 @@ namespace GemeoDigital
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             Vector3 playerPos = _player != null ? _player.position : _cityCenter;
 
+            // Performance no Moto G60 sem baixar a qualidade Alta
+            // (23/12): veiculo a mais de 800 m nao desenha os ~11
+            // renderers (a simulacao continua; ele renasce perto
+            // ao passar de 1300 m). A 800 m um carro tem poucos
+            // pixels e some na curva/relevo — invisivel na pratica.
+            _cullTimer -= dt;
+            if (_cullTimer <= 0f)
+            {
+                _cullTimer = 0.5f;
+                foreach (Agent a in _agents)
+                {
+                    if (a.Car == null) continue;
+                    float dx = a.Car.transform.position.x - playerPos.x;
+                    float dz = a.Car.transform.position.z - playerPos.z;
+                    bool show = dx * dx + dz * dz < 800f * 800f;
+                    if (a.Car.activeSelf != show) a.Car.SetActive(show);
+                }
+            }
+
             foreach (Agent agent in _agents)
             {
                 if (agent.To == null) continue;
@@ -457,14 +515,24 @@ namespace GemeoDigital
                         agent.Visual.SetDoorOpen(0f);
                         agent.Visual.SetAmber(false);
                     }
+                    agent.Car.SetActive(true);
                     PlaceOnRandomEdge(agent, playerPos, 750f, 220f);
                     continue;
                 }
 
                 // O alvo é o nó de destino deslocado para a mão direita
-                // do sentido atual:
+                // do sentido atual, menos o desvio p/ espremer ao
+                // lado de carro estacionado (22/12):
+                Vector3 travelDir = agent.To.Position -
+                                    agent.From.Position;
+                travelDir.y = 0f;
+                travelDir = travelDir.sqrMagnitude > 0.01f
+                    ? travelDir.normalized : Vector3.forward;
+                Vector3 travelRight = new Vector3(travelDir.z, 0f,
+                                                  -travelDir.x);
                 Vector3 target = agent.To.Position +
-                         RightOffset(agent.From.Position, agent.To.Position, agent.RoadType);
+                         RightOffset(agent.From.Position, agent.To.Position, agent.RoadType) -
+                         travelRight * agent.LateralShift;
 
                 Vector3 pos = agent.Car.transform.position;
                 Vector3 toTarget = target - pos; toTarget.y = 0f;
@@ -483,8 +551,16 @@ namespace GemeoDigital
                 if (isBus)
                 {
                     agent.StopCooldown -= dt;
+                    // 22/12: para NO ponto, nao 53 m antes. Gatilho:
+                    // chegou a <16 m do POI ou passou do ponto mais
+                    // proximo da rota (distancia voltou a crescer
+                    // depois de ficar <42 m — POI recuado da rua).
+                    bool passedClosest =
+                        agent.PrevDistStop < 42f &&
+                        distStop > agent.PrevDistStop + 0.4f &&
+                        distStop < 45f;
                     if (!agent.StoppedAtStop && agent.StopCooldown <= 0f &&
-                        distStop < 55f)
+                        (distStop < 16f || passedClosest))
                     {
                         agent.StoppedAtStop = true;
                         agent.StopTimer = agent.IsUrbanBus ? 5f : 7f;
@@ -507,6 +583,7 @@ namespace GemeoDigital
                         if (agent.StopTimer <= 0f)
                         {
                             agent.StoppedAtStop = false;
+                            agent.PrevDistStop = float.MaxValue;
                             agent.StopCooldown =
                                 agent.IsUrbanBus ? 38f : 50f;
                             agent.StopIndex++; // próxima parada da rota
@@ -518,22 +595,115 @@ namespace GemeoDigital
                     }
                 }
 
-                // Freia se houver veículo logo à frente
+                if (isBus && !agent.StoppedAtStop &&
+                    agent.StopCooldown <= 0f)
+                    agent.PrevDistStop = Mathf.Min(agent.PrevDistStop,
+                                                   distStop);
+
+                // Freia se houver veículo logo à frente. 22/12:
+                // velocidade desejada pela FOLGA (antes so enxergava
+                // a <9-15 m centro a centro e mandava desired=0:
+                // a 45 km/h atravessava 4,7 m do carro parado).
+                // v = v_da_frente + sqrt(2*a*(folga-1,4)) para
+                // parar com 1,4 m de folga freando confortavel.
                 float desired = agent.CruiseSpeed;
-                float followDist = agent.IsUrbanBus ? 15f
-                                 : agent.IsSchoolBus ? 14f
-                                 : agent.IsMotorcycle ? 7f : 9f;
-                float followSide = agent.IsMotorcycle ? 1.1f
-                                 : isBus ? 1.7f : 1.6f;
+                float comfyDecel = isBus ? 2.2f
+                                 : agent.IsMotorcycle ? 3.5f : 3.2f;
+                Vector3 fwd = agent.Car.transform.forward;
+                fwd.y = 0f; fwd.Normalize();
+                Vector3 rightV = new Vector3(fwd.z, 0f, -fwd.x);
                 foreach (Agent other in _agents)
                 {
                     if (other == agent) continue;
                     Vector3 diff = other.Car.transform.position - pos;
-                    float ahead = Vector3.Dot(diff, agent.Car.transform.forward);
-                    float side = Mathf.Abs(Vector3.Dot(diff, agent.Car.transform.right));
-                    if (ahead > 0f && ahead < followDist && side < followSide)
-                        desired = Mathf.Min(desired, other.Speed * 0.9f);
+                    float ahead = Vector3.Dot(diff, fwd);
+                    if (ahead <= 0f || ahead > 34f) continue;
+                    float side = Mathf.Abs(Vector3.Dot(diff, rightV));
+                    Vector3 otherFwd = other.Car.transform.forward;
+                    otherFwd.y = 0f;
+                    float align = otherFwd.sqrMagnitude > 0.01f
+                        ? Vector3.Dot(fwd, otherFwd.normalized) : 0f;
+                    float widthSum = agent.HalfWidth + other.HalfWidth;
+                    // Sentido contrario na outra faixa nao e obstaculo;
+                    // so se estiver de frente na mesma faixa.
+                    float sideLimit = align < -0.5f ? widthSum * 0.55f
+                                                     : widthSum * 0.88f;
+                    if (side > sideLimit) continue;
+                    float gap = ahead - agent.HalfLength -
+                                other.HalfLength;
+                    if (gap > 26f) continue;
+                    // Quem cruza ou vem de frente nao esta fugindo:
+                    // velocidade dele ao longo do nosso sentido ~0.
+                    float otherAlong = align > 0.5f ? other.Speed : 0f;
+                    float allow = otherAlong + Mathf.Sqrt(
+                        2f * comfyDecel * Mathf.Max(0f, gap - 1.4f));
+                    if (gap < 1.4f)
+                        allow = Mathf.Min(allow, otherAlong * 0.85f);
+                    desired = Mathf.Min(desired, allow);
                 }
+                // Joao a pe na rua ou no onibus dele: freia tambem
+                // (antes o trafego atravessava os dois).
+                if (DriveSystem.IsDriving)
+                {
+                    Vector3 diff = DriveSystem.BusPosition - pos;
+                    float ahead = Vector3.Dot(diff, fwd);
+                    float side = Mathf.Abs(Vector3.Dot(diff, rightV));
+                    if (ahead > 0f && ahead < 36f &&
+                        side < (agent.HalfWidth + 1.25f) * 0.88f)
+                    {
+                        Vector3 busFwd = DriveSystem.BusForward;
+                        busFwd.y = 0f;
+                        float align = busFwd.sqrMagnitude > 0.01f
+                            ? Vector3.Dot(fwd, busFwd.normalized) : 0f;
+                        float gap = ahead - agent.HalfLength - 5.25f;
+                        if (gap < 26f)
+                        {
+                            float busAlong = align > 0.5f
+                                ? Mathf.Max(0f, DriveSystem.BusSpeed)
+                                : 0f;
+                            float allow = busAlong + Mathf.Sqrt(
+                                2f * comfyDecel *
+                                Mathf.Max(0f, gap - 1.4f));
+                            desired = Mathf.Min(desired, allow);
+                        }
+                    }
+                }
+                else if (Mathf.Abs(playerPos.y - pos.y) < 4f)
+                {
+                    Vector3 diff = playerPos - pos;
+                    float ahead = Vector3.Dot(diff, fwd);
+                    float side = Mathf.Abs(Vector3.Dot(diff, rightV));
+                    if (ahead > 0f && ahead < 24f &&
+                        side < agent.HalfWidth + 0.35f)
+                    {
+                        float gap = ahead - agent.HalfLength - 0.4f;
+                        float allow = Mathf.Sqrt(2f * comfyDecel *
+                            Mathf.Max(0f, gap - 1.6f));
+                        desired = Mathf.Min(desired, allow);
+                    }
+                }
+                // Carro estacionado na faixa: espreme p/ a esquerda
+                // e passa devagar, como em rua estreita de verdade
+                // (antes atravessava o estacionado).
+                float targetShift = 0f;
+                foreach (ParkedCarInfo parked in CityBuilder.ParkedCars)
+                {
+                    Vector3 diff = parked.Position - pos;
+                    float ahead = Vector3.Dot(diff, fwd);
+                    if (ahead < -parked.HalfLength - 1f ||
+                        ahead > 30f) continue;
+                    float side = Vector3.Dot(diff, rightV);
+                    if (side < 0.2f || side > 3.2f) continue;
+                    float innerEdge = side - parked.HalfWidth;
+                    float need = agent.HalfWidth + 0.18f - innerEdge;
+                    if (need > targetShift) targetShift = need;
+                }
+                targetShift = Mathf.Clamp(targetShift, 0f, 1.65f);
+                agent.LateralShift = Mathf.MoveTowards(
+                    agent.LateralShift, targetShift, dt * 0.55f);
+                if (targetShift > 0.15f)
+                    desired = Mathf.Min(desired,
+                                        isBus ? 3.6f : 4.2f);
                 if (agent.StoppedAtStop)
                     desired = 0f;
                 // Semáforo (v0.6): freia no vermelho/amarelo à frente,
@@ -551,11 +721,14 @@ namespace GemeoDigital
                             Mathf.Clamp((signalDist - stopAt) * 0.55f, 0f, 4f));
                 }
                 if (approachingStop && desired > 0f)
-                    desired = Mathf.Min(desired, 3.2f); // aproxima devagar
+                    // aproxima desacelerando ate o ponto (POI recuado
+                    // mantem ~1,4 m/s ate passar do ponto mais perto)
+                    desired = Mathf.Min(desired, Mathf.Clamp(
+                        (distStop - 12f) * 0.22f, 1.4f, 3.4f));
                 // Freia um pouco antes de uma curva fechada (não em
                 // todo nó: os pontos das ruas do OSM são densos)
                 if (agent.BrakeForTurn && dist < 14f)
-                    desired = Mathf.Min(desired, 4.5f);
+                    desired = Mathf.Min(desired, isBus ? 3.2f : 4.5f);
 
                 bool braking = desired < agent.Speed - 0.4f ||
                                (agent.BrakeForTurn && dist < 14f) ||
@@ -592,13 +765,14 @@ namespace GemeoDigital
                         agent.Visual.SetDoorOpen(agent.DoorOpen01);
                     }
                 }
-                // Urbano acelera e freia suave, com passageiro em pé;
-                // os demais mantêm o ritmo de antes.
+                // Acelera/freia por tipo (22/12: escolar freava a
+                // 6,5 m/s2 igual a carro esporte; onibus com
+                // passageiro em pe freia a ~3,4 no maximo).
                 float accel = desired < agent.Speed
-                            ? agent.IsUrbanBus ? 3.6f : 6.5f
-                            : agent.IsUrbanBus ? 1.8f
-                            : agent.IsSchoolBus ? 2.0f
-                            : agent.IsMotorcycle ? 5.0f : 3.5f;
+                            ? isBus ? 3.4f
+                            : agent.IsMotorcycle ? 4.5f : 4.8f
+                            : isBus ? 1.7f
+                            : agent.IsMotorcycle ? 4.6f : 3.2f;
                 agent.Speed = Mathf.MoveTowards(agent.Speed, desired, dt * accel);
                 float step = agent.Speed * dt;
 

@@ -35,13 +35,32 @@ namespace GemeoDigital
         // Volante separado (veículos em movimento): gira conforme o
         // veículo faz curva, como num simulador de verdade.
         public Transform SteeringWheel;
+        // Limpadores animados (ônibus, 22/12): pivôs na base do
+        // para-brisa, varrem quando chove e descansam deitados.
+        public Transform WiperLeft;
+        public Transform WiperRight;
         private float _lastYaw;
         private float _steerAngle;
         private bool _yawInit;
+        private bool _steerOverride;
+        private float _wiperAngle = -52f;
+        private float _wiperPhase;
+
+        /// <summary>Volante comandado direto (ônibus do João):
+        /// graus, negativo = sentido horário p/ quem dirige.</summary>
+        public void SetSteeringWheelAngle(float degrees)
+        {
+            _steerOverride = true;
+            _steerAngle = degrees;
+            if (SteeringWheel != null)
+                SteeringWheel.localRotation =
+                    Quaternion.Euler(0f, 0f, degrees);
+        }
 
         private void Update()
         {
-            if (SteeringWheel == null) return;
+            UpdateWipers();
+            if (SteeringWheel == null || _steerOverride) return;
             float yaw = transform.eulerAngles.y;
             if (!_yawInit)
             {
@@ -59,6 +78,31 @@ namespace GemeoDigital
                                      1f - Mathf.Exp(-dt * 6f));
             SteeringWheel.localRotation =
                 Quaternion.Euler(0f, 0f, _steerAngle);
+        }
+
+        private void UpdateWipers()
+        {
+            if (WiperLeft == null && WiperRight == null) return;
+            float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+            bool raining = Bootstrap.Instance != null &&
+                           Bootstrap.Instance.IsRaining;
+            if (raining)
+            {
+                // Varredura ~1,1 s ida e volta, pausa curta embaixo
+                // via seno achatado nas pontas.
+                _wiperPhase += dt * 5.6f;
+                float s = Mathf.Sin(_wiperPhase);
+                _wiperAngle = Mathf.Clamp(s * 1.25f, -1f, 1f) * 52f;
+            }
+            else
+            {
+                _wiperAngle = Mathf.MoveTowards(_wiperAngle, -52f,
+                                                dt * 140f);
+            }
+            Quaternion rot = Quaternion.Euler(0f, 0f, _wiperAngle);
+            if (WiperLeft != null) WiperLeft.localRotation = rot;
+            if (WiperRight != null) WiperRight.localRotation = rot;
         }
 
         public void SetBrake(bool on)
@@ -604,6 +648,9 @@ namespace GemeoDigital
 
             if (dynamicLights && !moto)
                 AddSteeringWheel(root, type, d, visual);
+            if (dynamicLights &&
+                (type == CarType.Bus || type == CarType.SchoolBus))
+                AddWipers(root, d, visual);
 
             if (dynamicLights)
             {
@@ -747,6 +794,51 @@ namespace GemeoDigital
             renderer.shadowCastingMode =
                 UnityEngine.Rendering.ShadowCastingMode.Off;
             visual.SteeringWheel = spin.transform;
+        }
+
+        /// <summary>Limpadores animados do ônibus (22/12): pivô na
+        /// base do para-brisa, braço + palheta de 0,62 m. Quem
+        /// varre é o CarVisual quando o Bootstrap diz que chove;
+        /// o desenho parado fundido na carroceria saiu dos ônibus.</summary>
+        private static void AddWipers(GameObject root, Dimensions d,
+                                      CarVisual visual)
+        {
+            float halfW = d.Width * 0.5f;
+            float halfL = d.Length * 0.5f;
+            float windowBottom = d.BeltY + 0.50f;
+            const string key = "wiper_bus";
+            Mesh mesh;
+            if (!MeshCache.TryGetValue(key, out mesh))
+            {
+                var b = new MeshBuilder();
+                b.AddBeam(Vector3.zero, new Vector3(0f, 0.70f, 0f),
+                          0.014f, DarkTrim, 5);
+                b.AddBeam(new Vector3(-0.31f, 0.76f, 0f),
+                          new Vector3(0.31f, 0.76f, 0f),
+                          0.020f, DarkTrim, 5);
+                b.AddSphere(Vector3.zero, 0.035f, 8, 6, DarkTrim);
+                mesh = b.Finish()[0];
+                MeshCache[key] = mesh;
+            }
+            foreach (float sx in new[] { -1f, 1f })
+            {
+                var pivot = new GameObject(sx < 0 ? "LimpadorE"
+                                                  : "LimpadorD");
+                pivot.transform.SetParent(root.transform, false);
+                pivot.transform.localPosition = new Vector3(
+                    sx * halfW * 0.42f, windowBottom + 0.03f,
+                    halfL + 0.045f);
+                pivot.transform.localRotation =
+                    Quaternion.Euler(0f, 0f, -52f);
+                pivot.AddComponent<MeshFilter>().sharedMesh = mesh;
+                MeshRenderer renderer =
+                    pivot.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = PaintMaterial;
+                renderer.shadowCastingMode =
+                    UnityEngine.Rendering.ShadowCastingMode.Off;
+                if (sx < 0) visual.WiperLeft = pivot.transform;
+                else visual.WiperRight = pivot.transform;
+            }
         }
 
         /// <summary>Uma folha da porta dupla do urbano. frontLeaf:
@@ -2486,13 +2578,16 @@ namespace GemeoDigital
                                 driverScale);
             if (urban)
                 AddUrbanInterior(b, d, seed, withDriver, firstRowZ);
-            foreach (float sx in new[] { -1f, 1f })
-                b.AddBeam(new Vector3(sx * halfW * 0.40f, windowBottom + 0.04f,
-                                      halfL + 0.03f),
-                          new Vector3(sx * halfW * 0.68f,
-                                      windowBottom + (windowTop - windowBottom) * 0.55f,
-                                      halfL + 0.03f),
-                          0.016f, DarkTrim, 5);
+            // Limpador parado fundido só na van; ônibus em movimento
+            // ganha limpador animado separado (AddWipers).
+            if (type == CarType.Van || !withDriver)
+                foreach (float sx in new[] { -1f, 1f })
+                    b.AddBeam(new Vector3(sx * halfW * 0.40f, windowBottom + 0.04f,
+                                          halfL + 0.03f),
+                              new Vector3(sx * halfW * 0.68f,
+                                          windowBottom + (windowTop - windowBottom) * 0.55f,
+                                          halfL + 0.03f),
+                              0.016f, DarkTrim, 5);
         }
 
         /// <summary>Interior do ônibus urbano (v0.6): catraca de

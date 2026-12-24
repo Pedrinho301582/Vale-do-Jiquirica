@@ -33,8 +33,27 @@ namespace GemeoDigital
     /// nem fachada específica é copiada de foto; nomes/posições vêm
     /// do OpenStreetMap/dados abertos e das informações do João.
     /// </summary>
+    /// <summary>Carro estacionado da cidade atual (22/12): o
+    /// tráfego usa para desviar/espremer ao passar e o pedestre
+    /// não precisa — quem anda na calçada não cruza a rua aqui.</summary>
+    public struct ParkedCarInfo
+    {
+        public Vector3 Position;
+        public float HalfLength;
+        public float HalfWidth;
+    }
+
     public static class CityBuilder
     {
+        /// <summary>Estacionados da última cidade construída.</summary>
+        public static readonly List<ParkedCarInfo> ParkedCars =
+            new List<ParkedCarInfo>();
+        /// <summary>Obstáculos da calçada (x, z, raio, -): engradado,
+        /// freezer, cavalete e bagunça de rua. O pedestre desvia
+        /// em vez de atravessar (22/12).</summary>
+        public static readonly List<Vector4> SidewalkObstacles =
+            new List<Vector4>();
+
         // ---------- paletas (interior da Bahia) ----------
         // Reboco saturado do interior baiano (v0.5: menos branco
         // lavado, mais cor de verdade; a textura de reboco multiplica
@@ -155,7 +174,16 @@ namespace GemeoDigital
             // Casa por casa (v0.7): a vizinha nunca repete a mesma
             // célula do atlas; o resto da unicidade vem da semente
             // de cada casa (cor, telhado, grade, detalhes 3D).
+            // 21/12: alem da ultima casa gerada (que e a do outro
+            // lado da rua), GenerateStreetHouses passa as duas
+            // ultimas do MESMO lado — com so 4 celulas comerciais,
+            // a mesma placa so volta a partir da 3a loja do lado.
             public int LastFacadeVariant = -1;
+            // Retangulos das casas ja colocadas (21/12): guarda
+            // contra casa dentro de casa em esquina/rua paralela
+            // perto, que o NearRoad sozinho nao pegava.
+            public List<PlacedHouse> PlacedHouses =
+                new List<PlacedHouse>();
 
             public int Limit(int leve, int normal, int alta)
             {
@@ -188,6 +216,8 @@ namespace GemeoDigital
                 Center = GeoMath.ToLocal(data.centerLat, data.centerLon, 0f),
             };
 
+            ParkedCars.Clear();
+            SidewalkObstacles.Clear();
             InjectMutuipeSchools(ctx);
             // v0.8 RELEVO CORRETO: campo único de altura com bancada
             // de rua (corte/aterro) ANTES de qualquer geometria —
@@ -481,6 +511,55 @@ namespace GemeoDigital
                 float dx = p.x - point.x, dz = p.z - point.z;
                 if (dx * dx + dz * dz < radius * radius) return true;
             }
+            return false;
+        }
+
+        /// <summary>Planta de uma casa gerada ja colocada, para o
+        /// teste de sobreposicao (21/12). Right/Forward unitarios
+        /// no plano; HalfW/HalfD = meia testada/meia profundidade.</summary>
+        private struct PlacedHouse
+        {
+            public Vector3 Center;
+            public Vector3 Right;
+            public Vector3 Forward;
+            public float HalfW;
+            public float HalfD;
+        }
+
+        /// <summary>Dois retangulos orientados se invadem? SAT nos
+        /// 4 eixos, com folga negativa: parede encostada na
+        /// vizinha (centro comercial colado) NAO conta como
+        /// invasao; so interpenetracao de verdade (&gt;~15 cm).</summary>
+        private static bool HousesOverlap(PlacedHouse a, PlacedHouse b)
+        {
+            Vector3 d = b.Center - a.Center;
+            d.y = 0f;
+            float reach = a.HalfW + a.HalfD + b.HalfW + b.HalfD;
+            if (d.sqrMagnitude > reach * reach) return false;
+            const float slack = 0.15f;
+            Vector3[] axes = { a.Right, a.Forward, b.Right, b.Forward };
+            foreach (Vector3 axis in axes)
+            {
+                float dist = Mathf.Abs(Vector3.Dot(d, axis));
+                float ra = a.HalfW * Mathf.Abs(Vector3.Dot(a.Right, axis))
+                         + a.HalfD * Mathf.Abs(Vector3.Dot(a.Forward, axis));
+                float rb = b.HalfW * Mathf.Abs(Vector3.Dot(b.Right, axis))
+                         + b.HalfD * Mathf.Abs(Vector3.Dot(b.Forward, axis));
+                if (dist > ra + rb - slack) return false;
+            }
+            return true;
+        }
+
+        private static bool OverlapsPlacedHouse(Ctx ctx, Vector3 center,
+            Vector3 right, Vector3 forward, float w, float depth)
+        {
+            var candidate = new PlacedHouse
+            {
+                Center = center, Right = right, Forward = forward,
+                HalfW = w * 0.5f, HalfD = depth * 0.5f,
+            };
+            foreach (PlacedHouse placed in ctx.PlacedHouses)
+                if (HousesOverlap(candidate, placed)) return true;
             return false;
         }
 
@@ -1381,15 +1460,28 @@ namespace GemeoDigital
         private static void AddRealBuilding(Ctx ctx, List<Vector3> footprint,
                                             OsmBuilding data)
         {
+            int seed = Math.Abs(HashOf(footprint[0]));
             float height;
             if (data.height > 1.0) height = (float)Math.Min(data.height, 60.0);
             else if (data.levels > 0) height = (float)data.levels * 3.0f;
             else
             {
-                int hash = HashOf(footprint[0]);
-                height = 3.4f + (Math.Abs(hash) % 100) / 100f * 2.6f;
+                // Auditoria 20/12: sorteio continuo 3,4-6,0 m criava
+                // predio de "um andar e meio" com janela esticada.
+                // Agora e andar inteiro: planta grande ou sorteio
+                // vira dois andares (~6,1 m), o resto terrea ~3,3 m.
+                double area2 = 0;
+                for (int i = 0; i < footprint.Count; i++)
+                {
+                    Vector3 p0 = footprint[i];
+                    Vector3 p1 = footprint[(i + 1) % footprint.Count];
+                    area2 += p0.x * p1.z - p1.x * p0.z;
+                }
+                double area = Math.Abs(area2) * 0.5;
+                height = (area > 240.0 || seed % 10 < 3)
+                    ? 6.1f + (seed % 40) / 100f * 0.5f
+                    : 3.3f + (seed % 40) / 100f * 0.45f;
             }
-            int seed = Math.Abs(HashOf(footprint[0]));
             Color wall = seed % 5 < 3
                 ? WallColors[seed % 10]
                 : WallColors[10 + seed % (WallColors.Length - 10)];
@@ -1661,19 +1753,37 @@ namespace GemeoDigital
                 bool mainRoad = road.type == "tertiary" ||
                                 road.type == "secondary" ||
                                 road.type == "primary";
+                // Auditoria de escala 20/12: lote de 10,2-14,8 m com
+                // testada de ate 14,4 m fazia cada loja/casa parecer
+                // um galpao e a rua, vazia. Testada de casa/loja do
+                // interior: ~6-9 m, lote colado no lote no centro.
+                // A fase anda junto com a rua (sem reiniciar a cada
+                // trecho de ~12 m, o que aglomerava casa na juncao).
+                float nextHouseIn = 2.5f;
+                // 21/12: ultimas 2 fachadas de cada lado DESTA rua.
+                // Antes so existia a ultima casa gerada no geral,
+                // que e a do outro lado: a vizinha do mesmo lado
+                // podia repetir a mesma celula/placa colada.
+                int lastNeg1 = -1, lastNeg2 = -1;
+                int lastPos1 = -1, lastPos2 = -1;
                 for (int i = 0; i < pts.Count - 1 && generated < maxHouses; i++)
                 {
                     Vector3 a = pts[i], b = pts[i + 1];
                     Vector3 dir = b - a; dir.y = 0f;
                     float segLen = dir.magnitude;
-                    if (segLen < 8f) continue;
+                    if (segLen < 2f) { nextHouseIn -= segLen; continue; }
                     dir /= segLen;
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
-
-                    // centro: lote colado no lote (quadra comercial
-                    // contínua da foto); bairro: espaçamento normal
-                    float spacing = 10.2f + (float)rng.NextDouble() * 4.6f;
-                    for (float d = spacing * 0.5f; d < segLen; d += spacing)
+                    float segDistCenter = Vector3.Distance(
+                        (a + b) * 0.5f, ctx.Center);
+                    // (nao aperta mais: o teto de casas da qualidade
+                    // Alta ja e gasto perto do centro; lote menor que
+                    // isso deixava o bairro sem casa nenhuma)
+                    float spacing = (mainRoad || segDistCenter < 650f)
+                        ? 7.6f + (float)rng.NextDouble() * 2.0f
+                        : 8.8f + (float)rng.NextDouble() * 2.6f;
+                    float d = nextHouseIn;
+                    for (; d < segLen; d += spacing)
                     {
                         Vector3 streetPoint = a + dir * d;
                         float distCenter = Vector3.Distance(streetPoint,
@@ -1711,32 +1821,49 @@ namespace GemeoDigital
                                 continue;
 
                             float w = commercialLot && distCenter < 650f
-                                ? spacing - 0.4f -
-                                  (float)rng.NextDouble() * 0.8f
-                                : 7.2f + (float)rng.NextDouble() * 3.1f;
+                                ? spacing - 0.3f -
+                                  (float)rng.NextDouble() * 0.5f
+                                : 6.4f + (float)rng.NextDouble() * 2.0f;
                             bool twoFloors = rng.NextDouble() >
                                 (commercialLot && distCenter < 650f
                                     ? 0.30
                                     : mainRoad || distCenter < 500f
                                         ? 0.68 : 0.84);
+                            // Pe-direito real: terrea 3,15-3,60 m de
+                            // parede (porta do atlas ~2,0-2,2 m);
+                            // dois andares 5,9-6,4 m (~3 m/andar).
                             float h = twoFloors
-                                ? 6.0f + (float)rng.NextDouble() * 0.7f
-                                : 3.25f + (float)rng.NextDouble() * 0.6f;
+                                ? 5.9f + (float)rng.NextDouble() * 0.5f
+                                : 3.15f + (float)rng.NextDouble() * 0.45f;
                             bool commercial = commercialLot;
                             Vector3 forward = -side * sIdx; // frente p/ rua
+                            // 21/12: nao nasce dentro da vizinha de
+                            // esquina/rua paralela (parede encostada
+                            // no centro comercial continua valendo).
+                            if (OverlapsPlacedHouse(ctx, houseCenter,
+                                    dir, forward, w, depth))
+                                continue;
                             Vector3 frontPoint = houseCenter +
                                 forward * (depth * 0.5f);
                             Vector3 origin = new Vector3(
                                 houseCenter.x,
                                 GroundY(frontPoint.x, frontPoint.z) - 0.30f,
                                 houseCenter.z);
-                            AddHouse(ctx, origin, dir, forward, w, depth, h,
-                                     twoFloors, commercial,
-                                     halfRoad + frontClear + depth * 0.5f,
-                                     halfRoad);
+                            int avoid1 = sIdx < 0 ? lastNeg1 : lastPos1;
+                            int avoid2 = sIdx < 0 ? lastNeg2 : lastPos2;
+                            int facadeCode = AddHouse(ctx, origin, dir,
+                                forward, w, depth, h, twoFloors,
+                                commercial,
+                                halfRoad + frontClear + depth * 0.5f,
+                                halfRoad, avoid1, avoid2);
+                            if (sIdx < 0)
+                            { lastNeg2 = lastNeg1; lastNeg1 = facadeCode; }
+                            else
+                            { lastPos2 = lastPos1; lastPos1 = facadeCode; }
                             generated++;
                         }
                     }
+                    nextHouseIn = d - segLen;
                 }
             }
             return generated;
@@ -1762,10 +1889,15 @@ namespace GemeoDigital
         /// </summary>
         /// <param name="centerToRoadCenter">distancia do centro da
         /// casa ao eixo da rua (para o muro nao invadir a calcada).</param>
-        private static void AddHouse(Ctx ctx, Vector3 origin, Vector3 right,
+        /// <returns>codigo da celula do atlas usada (21/12: quem
+        /// chama guarda as ultimas do lado para a vizinha nao
+        /// repetir). avoid1/avoid2 = codigos das duas vizinhas
+        /// anteriores do mesmo lado da rua (-1 = nenhuma).</returns>
+        private static int AddHouse(Ctx ctx, Vector3 origin, Vector3 right,
                                      Vector3 forward, float w, float depth,
                                      float h, bool twoFloors, bool commercial,
-                                     float centerToRoadCenter, float halfRoad)
+                                     float centerToRoadCenter, float halfRoad,
+                                     int avoid1, int avoid2)
         {
             System.Random rng = ctx.Rng;
             int houseSeed = rng.Next(1000000);
@@ -1794,16 +1926,29 @@ namespace GemeoDigital
                 variant = rng.Next(FacadeAtlas.ResidentialCount);
                 code = variant;
             }
-            if (code == ctx.LastFacadeVariant)
+            // 21/12: anda pela celula ate sair das proibidas (a
+            // ultima do outro lado + as duas ultimas do mesmo
+            // lado). Com 4 celulas comerciais sobra sempre pelo
+            // menos 1 livre; o teto de voltas e so seguranca.
             {
                 int count = commercial ? FacadeAtlas.CommercialCount
                     : twoFloors ? FacadeAtlas.TwoFloorCount
                     : FacadeAtlas.ResidentialCount;
-                variant = (variant + 1) % count;
-                code = commercial ? 100 + variant
-                    : twoFloors ? 200 + variant : variant;
+                for (int step = 0; step < count &&
+                     (code == ctx.LastFacadeVariant ||
+                      code == avoid1 || code == avoid2); step++)
+                {
+                    variant = (variant + 1) % count;
+                    code = commercial ? 100 + variant
+                        : twoFloors ? 200 + variant : variant;
+                }
             }
             ctx.LastFacadeVariant = code;
+            ctx.PlacedHouses.Add(new PlacedHouse
+            {
+                Center = origin, Right = right, Forward = forward,
+                HalfW = w * 0.5f, HalfD = depth * 0.5f,
+            });
 
             Color wall = commercial
                 ? FacadeAtlas.WallColorCommercial(variant)
@@ -1870,20 +2015,27 @@ namespace GemeoDigital
             {
                 // térreo comercial + andar de cima liso com janelas
                 FacadeQuad(ctx, origin, faceR, forward, 0f, 0f,
-                           front + 0.03f, w, 3.55f,
+                           front + 0.03f, w, 3.35f,
                            FacadeAtlas.UvCommercial(variant), tint);
-                PlainWallQuad(ctx, origin, faceR, forward, 0f, 3.55f,
-                              front + 0.03f, w, totalH - 3.55f, wall,
+                PlainWallQuad(ctx, origin, faceR, forward, 0f, 3.35f,
+                              front + 0.03f, w, totalH - 3.35f, wall,
                               houseSeed + 3, 0.30f, 1f);
-                int wins = Mathf.Max(2, Mathf.FloorToInt(w / 2.7f));
-                for (int i = 0; i < wins; i++)
+                // 21/12: metade dos predios mistos ganha a frente
+                // de vidro espelhado (AddCommercialDetails) e a
+                // outra metade, janelas de verdade. Antes os dois
+                // eram desenhados e o vidro cobria as janelas.
+                if (houseSeed % 100 >= 55)
                 {
-                    float fx = -w * 0.5f + (i + 0.5f) * (w / wins);
-                    Vector3 wp = P(origin, faceR, forward, fx, 0f,
-                                   front + 0.03f);
-                    AddWindowOnWall(ctx, wp, faceR, forward,
-                                    origin.y + groundY + 4.55f,
-                                    1.15f, 1.3f, houseSeed + i * 13);
+                    int wins = Mathf.Max(2, Mathf.FloorToInt(w / 2.7f));
+                    for (int i = 0; i < wins; i++)
+                    {
+                        float fx = -w * 0.5f + (i + 0.5f) * (w / wins);
+                        Vector3 wp = P(origin, faceR, forward, fx, 0f,
+                                       front + 0.03f);
+                        AddWindowOnWall(ctx, wp, faceR, forward,
+                                        origin.y + groundY + 4.35f,
+                                        1.15f, 1.3f, houseSeed + i * 13);
+                    }
                 }
             }
             else if (commercial)
@@ -2013,6 +2165,7 @@ namespace GemeoDigital
                     }
                 }
             }
+            return code;
         }
 
         /// <summary>Camada 3D única da casa residencial sobre a
@@ -2174,120 +2327,210 @@ namespace GemeoDigital
             }
         }
 
-        /// <summary>Camada 3D do comércio sobre a vitrine do atlas:
-        /// marquise, toldo listrado, placa perpendicular legível dos
-        /// dois lados, engradado, cavalete, freezer externo.</summary>
+        /// <summary>Camada 3D do comercio sobre a vitrine do atlas:
+        /// marquise OU toldo (nunca os dois empilhados), placa
+        /// perpendicular em parte das lojas, engradado, cavalete,
+        /// freezer externo. 21/12 (Mutuipe casa por casa): antes
+        /// toda loja tinha marquise+toldo+azulejo na mesma altura
+        /// e a faixa de azulejo (2,62-3,57 m) cobria o nome da
+        /// placa do atlas (nome a ~2,53-2,98 m no terreo de
+        /// 3,35 m); o vidro do andar de cima tambem cobria as
+        /// janelas desenhadas atras dele. Agora a cobertura fica
+        /// abaixo da placa, cada loja sorteia cobertura/cor/estilo
+        /// proprios e o vidro so existe onde nao ha janela.</summary>
         private static void AddCommercialDetails(
             Ctx ctx, Vector3 origin, Vector3 faceR, Vector3 forward,
             float w, float front, float groundY, float totalH,
             int variant, Color sign, int houseSeed)
         {
             System.Random rng = ctx.Rng;
-            // v0.8 clima da foto do João (centro comercial brasileiro,
-            // modelagem própria): marquise COLORIDA na cor da loja,
-            // toldo grande, azulejo colorido e, no prédio de dois
-            // andares, vidro espelhado de verdade no andar de cima.
+            // Clima da foto do Joao (centro comercial brasileiro,
+            // modelagem propria, sem copiar fachada/marca): comercio
+            // colorido com toldo, predio de dois andares com vidro,
+            // fiacao cruzando a rua, ceu azul de meio-dia.
             Color tileTint = SignColors[houseSeed % SignColors.Length] *
                              1.15f;
-            // faixa de azulejo colorido acima da vitrine
-            FacadeQuad(ctx, origin, faceR, forward, 0f,
-                       groundY + 2.62f, front + 0.06f, w, 0.95f,
-                       FacadeAtlas.UvPlainBand(1, 0.37f, 0.60f),
-                       tileTint);
-            // pilastras de azulejo nas laterais da vitrine
+            Color accentShop =
+                SignColors[(houseSeed / 7) % SignColors.Length];
+            Color coverColor = rng.NextDouble() < 0.5 ? sign : accentShop;
+
+            // Pilastras de azulejo nas laterais da vitrine, so ate
+            // abaixo da placa (2,10 m); a faixa horizontal que
+            // cobria o nome da loja saiu.
             for (int s = -1; s <= 1; s += 2)
                 FacadeQuad(ctx, origin, faceR, forward,
                            s * (w * 0.5f - 0.34f), groundY,
-                           front + 0.06f, 0.68f, 2.62f,
+                           front + 0.06f, 0.68f, 2.10f,
                            FacadeAtlas.UvPlainBand(1, 0.37f, 0.60f),
                            tileTint);
-            // marquise colorida + testeira na cor da placa
-            Box(ctx.B.Plain, origin, faceR, forward, 0f,
-                groundY + 3.02f, front + 1.05f, w + 0.4f, 0.18f, 2.3f,
-                sign);
-            Box(ctx.B.Plain, origin, faceR, forward, 0f,
-                groundY + 2.82f, front + 2.16f, w + 0.4f, 0.42f, 0.10f,
-                sign * 1.08f);
-            // vidro espelhado do andar de cima (material Glass com
-            // reflexo de ambiente, montantes de alumínio)
-            if (totalH > 5.2f)
+            // Pilares da frente ate a cobertura (antes iam a 3,0 m
+            // e tampavam os cantos da placa).
+            for (int s = -1; s <= 1; s += 2)
+                Box(ctx.B.Plaster, origin, faceR, forward,
+                    s * w * 0.46f, groundY + 1.05f, front + 0.10f,
+                    0.32f, 2.10f, 0.32f, FrameWhite);
+
+            // Cobertura da calcada: marquise, toldo ou nenhuma.
+            double coverRoll = rng.NextDouble();
+            if (coverRoll < 0.50)
             {
-                float glassY = groundY + 4.72f;
+                // Marquise colorida abaixo da placa + testeira.
+                float depthM = 1.9f + (float)rng.NextDouble() * 0.4f;
+                Box(ctx.B.Plain, origin, faceR, forward, 0f,
+                    groundY + 2.24f, front + depthM * 0.5f,
+                    w + 0.4f, 0.18f, depthM, coverColor);
+                Box(ctx.B.Plain, origin, faceR, forward, 0f,
+                    groundY + 2.20f, front + depthM - 0.05f,
+                    w + 0.4f, 0.36f, 0.10f, coverColor * 1.08f);
+                // Testeira de azulejo colorido em parte das lojas.
+                if (rng.NextDouble() < 0.40)
+                    FacadeQuad(ctx, origin, faceR, forward, 0f,
+                               groundY + 2.02f, front + depthM + 0.01f,
+                               w + 0.4f, 0.36f,
+                               FacadeAtlas.UvPlainBand(1, 0.37f, 0.60f),
+                               tileTint);
+                // Tirantes diagonais da fachada a ponta da marquise.
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    Vector3 rodA = P(origin, faceR, forward,
+                                     s * w * 0.42f, groundY + 3.05f,
+                                     front + 0.08f);
+                    Vector3 rodB = P(origin, faceR, forward,
+                                     s * w * 0.42f, groundY + 2.30f,
+                                     front + depthM - 0.15f);
+                    ctx.B.Plain.AddBeam(rodA, rodB, 0.022f,
+                        new Color(0.25f, 0.25f, 0.27f), 4);
+                }
+            }
+            else if (coverRoll < 0.90)
+            {
+                // Toldo inclinado: listrado, liso ou listrado
+                // invertido; largura cheia ou parcial sobre a porta.
+                int style = rng.Next(3);
+                bool partial = rng.NextDouble() < 0.30;
+                float awnW = partial ? w * 0.58f : w * 0.96f;
+                float awnCx = partial
+                    ? (FacadeAtlas.CommercialDoorX(variant) > 0.5f
+                        ? 1f : -1f) * w * 0.19f
+                    : 0f;
+                float proj = 1.65f + (float)rng.NextDouble() * 0.4f;
+                int stripes = Mathf.Max(5,
+                    Mathf.RoundToInt(awnW / 0.65f) | 1);
+                for (int i = 0; i < stripes; i++)
+                {
+                    float x0 = awnCx - awnW * 0.5f +
+                               i * (awnW / stripes);
+                    float x1 = x0 + awnW / stripes;
+                    Vector3 a = P(origin, faceR, forward, x0,
+                                  groundY + 2.38f, front + 0.16f);
+                    Vector3 b = P(origin, faceR, forward, x1,
+                                  groundY + 2.38f, front + 0.16f);
+                    Vector3 c = P(origin, faceR, forward, x1,
+                                  groundY + 2.14f, front + proj);
+                    Vector3 d = P(origin, faceR, forward, x0,
+                                  groundY + 2.14f, front + proj);
+                    Color stripe;
+                    if (style == 1)
+                        stripe = coverColor;
+                    else if (style == 2)
+                        stripe = i % 2 == 0
+                            ? new Color(0.96f, 0.94f, 0.90f) : sign;
+                    else
+                        stripe = i % 2 == 0 ? coverColor
+                            : new Color(0.96f, 0.94f, 0.90f);
+                    ctx.B.Plain.AddQuad(a, b, c, d, stripe,
+                        (forward + Vector3.up).normalized);
+                    // Babado frontal (base a 1,96 m: passa a cabeca).
+                    Vector3 d2 = d - Vector3.up * 0.18f;
+                    Vector3 c2 = c - Vector3.up * 0.18f;
+                    ctx.B.Plain.AddQuad(d, c, c2, d2, stripe * 0.92f,
+                                        forward);
+                }
+            }
+            // (10% sem cobertura: placa e vitrine no sol, como
+            // acontece em rua comercial de verdade.)
+
+            // Vidro espelhado do andar de cima, so nos predios
+            // mistos sem janela desenhada (mesma regra do AddHouse:
+            // houseSeed % 100 < 55). Tom varia por loja.
+            if (totalH > 5.2f && houseSeed % 100 < 55)
+            {
+                float glassY = groundY + 4.60f;
+                Color glassTint = (houseSeed / 100) % 3 == 0
+                    ? new Color(0.50f, 0.72f, 0.88f)
+                    : (houseSeed / 100) % 3 == 1
+                        ? new Color(0.42f, 0.74f, 0.70f)
+                        : new Color(0.58f, 0.66f, 0.80f);
                 Box(ctx.B.Glass, origin, faceR, forward, 0f, glassY,
-                    front + 0.10f, w * 0.94f, 2.05f, 0.10f,
-                    new Color(0.55f, 0.72f, 0.92f));
+                    front + 0.10f, w * 0.94f, 1.90f, 0.10f, glassTint);
                 int mullions = Mathf.Max(3, Mathf.RoundToInt(w / 1.5f));
                 for (int i = 0; i <= mullions; i++)
                 {
                     float mx = -w * 0.47f + i * (w * 0.94f / mullions);
                     Box(ctx.B.Plain, origin, faceR, forward, mx, glassY,
-                        front + 0.17f, 0.07f, 2.05f, 0.06f,
+                        front + 0.17f, 0.07f, 1.90f, 0.06f,
                         new Color(0.78f, 0.80f, 0.82f));
                 }
-                Box(ctx.B.Plain, origin, faceR, forward, 0f,
-                    glassY + 1.06f, front + 0.17f, w * 0.94f, 0.08f,
-                    0.06f, new Color(0.78f, 0.80f, 0.82f));
-                Box(ctx.B.Plain, origin, faceR, forward, 0f,
-                    glassY - 1.06f, front + 0.17f, w * 0.94f, 0.08f,
-                    0.06f, new Color(0.78f, 0.80f, 0.82f));
+                for (int rail = -1; rail <= 1; rail++)
+                    Box(ctx.B.Plain, origin, faceR, forward, 0f,
+                        glassY + rail * 0.95f, front + 0.17f,
+                        w * 0.94f, 0.08f, 0.06f,
+                        new Color(0.78f, 0.80f, 0.82f));
             }
-            // pilares da frente
-            for (int s = -1; s <= 1; s += 2)
-                Box(ctx.B.Plaster, origin, faceR, forward,
-                    s * w * 0.46f, groundY + 1.5f, front + 0.10f,
-                    0.32f, 3.0f, 0.32f, FrameWhite);
-            // toldo listrado inclinado
-            if (rng.NextDouble() < 0.92)
+
+            // Ar-condicionado split na fachada de parte das lojas.
+            if (rng.NextDouble() < 0.35)
             {
-                int stripes = 11;
-                float awnW = w * 0.96f;
-                for (int i = 0; i < stripes; i++)
+                float acX = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
+                    ? -1f : 1f) * w * 0.36f;
+                Box(ctx.B.Plain, origin, faceR, forward, acX,
+                    groundY + 1.92f, front + 0.28f, 0.82f, 0.56f,
+                    0.26f, new Color(0.90f, 0.90f, 0.88f));
+                Box(ctx.B.Plain, origin, faceR, forward, acX,
+                    groundY + 1.92f, front + 0.42f, 0.70f, 0.44f,
+                    0.03f, new Color(0.42f, 0.44f, 0.46f));
+            }
+
+            // Placa perpendicular (bandeira) em 65% das lojas,
+            // legivel dos dois lados, altura variando por loja.
+            if (rng.NextDouble() < 0.65)
+            {
+                float signX = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
+                    ? 1f : -1f) * w * 0.44f;
+                float signY = groundY + 2.48f +
+                              (float)rng.NextDouble() * 0.22f;
+                Box(ctx.B.Plain, origin, faceR, forward, signX,
+                    signY, front + 0.78f, 0.09f, 0.74f, 1.38f,
+                    accentShop);
+                for (int s = -1; s <= 1; s += 2)
                 {
-                    float x0 = -awnW * 0.5f + i * (awnW / stripes);
-                    float x1 = x0 + awnW / stripes;
-                    Vector3 a = P(origin, faceR, forward, x0,
-                                  groundY + 2.78f, front + 0.16f);
-                    Vector3 b = P(origin, faceR, forward, x1,
-                                  groundY + 2.78f, front + 0.16f);
-                    Vector3 c = P(origin, faceR, forward, x1,
-                                  groundY + 2.20f, front + 2.05f);
-                    Vector3 d = P(origin, faceR, forward, x0,
-                                  groundY + 2.20f, front + 2.05f);
-                    Color stripe = i % 2 == 0 ? sign
-                        : new Color(0.96f, 0.94f, 0.90f);
-                    ctx.B.Plain.AddQuad(a, b, c, d, stripe,
-                        (forward + Vector3.up).normalized);
-                    // babado frontal do toldo
-                    Vector3 d2 = d - Vector3.up * 0.22f;
-                    Vector3 c2 = c - Vector3.up * 0.22f;
-                    ctx.B.Plain.AddQuad(d, c, c2, d2, stripe * 0.92f,
-                                        forward);
+                    Vector3 normal = faceR * s;
+                    Vector3 signOrigin = P(origin, faceR, forward, signX,
+                                           signY - 0.31f, front + 0.78f);
+                    FacadeQuad(ctx, signOrigin, FaceRight(normal), normal,
+                               0f, 0f, 0.06f, 1.30f, 0.62f,
+                               FacadeAtlas.UvSignBand(variant),
+                               Color.white);
                 }
             }
-            // placa perpendicular (bandeira) legível dos dois lados
-            float signX = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
-                ? 1f : -1f) * w * 0.44f;
-            Box(ctx.B.Plain, origin, faceR, forward, signX,
-                groundY + 2.86f, front + 0.78f, 0.09f, 0.74f, 1.38f,
-                sign);
-            for (int s = -1; s <= 1; s += 2)
-            {
-                Vector3 normal = faceR * s;
-                Vector3 signOrigin = P(origin, faceR, forward, signX,
-                                       groundY + 2.55f, front + 0.78f);
-                FacadeQuad(ctx, signOrigin, FaceRight(normal), normal,
-                           0f, 0f, 0.06f, 1.30f, 0.62f,
-                           FacadeAtlas.UvSignBand(variant),
-                           Color.white);
-            }
-            // calçada da loja
+            // Calcada da loja, tom variando por loja.
+            Color shopWalk = (houseSeed / 1000) % 3 == 0
+                ? new Color(0.86f, 0.84f, 0.80f)
+                : (houseSeed / 1000) % 3 == 1
+                    ? new Color(0.80f, 0.74f, 0.66f)
+                    : Color.Lerp(new Color(0.88f, 0.86f, 0.82f),
+                                 tileTint, 0.22f);
             Box(ctx.B.Concrete, origin, faceR, forward, 0f,
                 groundY + 0.05f, front + 1.1f, w + 0.6f, 0.12f, 2.2f,
-                new Color(0.86f, 0.84f, 0.80f));
-            // engradado de garrafas + caixas na porta
+                shopWalk);
+            // Engradado de garrafas + caixas na porta
             if (rng.NextDouble() < 0.62)
             {
                 float cx = (float)(rng.NextDouble() - 0.5) * w * 0.7f;
+                Vector3 cratePos = P(origin, faceR, forward, cx,
+                                     groundY, front + 1.35f);
+                SidewalkObstacles.Add(new Vector4(
+                    cratePos.x, cratePos.z, 0.55f, 0f));
                 for (int stack = 0; stack < 2; stack++)
                 {
                     Box(ctx.B.Plain, origin, faceR, forward, cx,
@@ -2305,11 +2548,15 @@ namespace GemeoDigital
                             new Color(0.30f, 0.18f, 0.08f));
                 }
             }
-            // cavalete de preço na calçada
+            // Cavalete de preco na calcada
             if (rng.NextDouble() < 0.5)
             {
                 float cx = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
                     ? -1f : 1f) * w * 0.34f;
+                Vector3 signPos = P(origin, faceR, forward, cx,
+                                    groundY, front + 1.90f);
+                SidewalkObstacles.Add(new Vector4(
+                    signPos.x, signPos.z, 0.45f, 0f));
                 Vector3 top = P(origin, faceR, forward, cx,
                                 groundY + 0.95f, front + 1.75f);
                 Vector3 bl = P(origin, faceR, forward, cx - 0.34f,
@@ -2323,13 +2570,17 @@ namespace GemeoDigital
                 ctx.B.Plain.AddQuad(
                     bl + Vector3.up * 0.55f, br + Vector3.up * 0.55f,
                     br + Vector3.up * 0.72f, bl + Vector3.up * 0.72f,
-                    sign, forward);
+                    accentShop, forward);
             }
-            // freezer externo ao lado da porta
+            // Freezer externo ao lado da porta
             if (rng.NextDouble() < 0.42)
             {
                 float fx = (FacadeAtlas.CommercialDoorX(variant) > 0.5f
                     ? -1f : 1f) * w * 0.40f;
+                Vector3 freezerPos = P(origin, faceR, forward, fx,
+                                       groundY, front + 0.75f);
+                SidewalkObstacles.Add(new Vector4(
+                    freezerPos.x, freezerPos.z, 0.75f, 0f));
                 Box(ctx.B.Plain, origin, faceR, forward, fx,
                     groundY + 0.48f, front + 0.75f, 1.25f, 0.92f,
                     0.75f, new Color(0.92f, 0.93f, 0.95f));
@@ -2741,8 +2992,11 @@ namespace GemeoDigital
             if (name.Contains("praça") || name.Contains("praca") ||
                 name.Contains("largo"))
                 return PoiType.Square;
-            if (kind == "park" || kind == "garden")
+            if (kind == "park" || kind == "garden" ||
+                kind == "swimming_pool")
                 return PoiType.Park;
+            if (kind == "library" || kind == "fire_station")
+                return PoiType.TownHall; // predio publico, nao loja
             if (kind == "supermarket" || kind == "convenience" ||
                 kind == "shop" || name.Contains("loja") ||
                 name.Contains("comercial"))
@@ -2750,23 +3004,86 @@ namespace GemeoDigital
             return PoiType.Generic;
         }
 
+        /// <summary>Nome que o jogador ve (23/12): escola, igreja,
+        /// praca, hospital, mercado municipal e predio publico
+        /// mantem o nome real (como rua); comercio privado
+        /// (farmacia, posto, banco, hotel, restaurante, loja)
+        /// ganha nome generico inventado — nome/logo real de
+        /// comercio nao entra no jogo publicado, pelo risco de
+        /// derrubar o lancamento do Joao. A classificacao continua
+        /// usando o nome/kind do OSM; so a exibicao muda, no
+        /// letreiro, no HUD, no celular e nas paradas de onibus.</summary>
+        private static string PoiDisplayName(OsmPoi poi, PoiType type,
+                                             Vector3 pos)
+        {
+            int h = Math.Abs(HashOf(pos));
+            switch (type)
+            {
+                case PoiType.Pharmacy:
+                    return new[] { "Farmácia Vida Nova",
+                        "Farmácia do Vale", "Drogaria Central" }[h % 3];
+                case PoiType.Restaurant:
+                    return new[] { "Restaurante Sabor do Vale",
+                        "Lanchonete da Praça",
+                        "Cantina Boa Mesa" }[h % 3];
+                case PoiType.Fuel:
+                    return new[] { "Posto do Vale",
+                        "Posto Estrada Real",
+                        "Auto Posto Central" }[h % 3];
+                case PoiType.Bank:
+                    return new[] { "Banco do Vale",
+                        "Agência Central" }[h % 2];
+                case PoiType.Hotel:
+                    return new[] { "Hotel do Vale",
+                        "Pousada Boa Vista" }[h % 2];
+                case PoiType.Commerce:
+                    return new[] { "Loja do Vale",
+                        "Comercial Central",
+                        "Armazém Boa Praça" }[h % 3];
+                case PoiType.Generic:
+                    return "Ponto de referência";
+                default:
+                    return poi.name;
+            }
+        }
+
         private static void BuildPois(Ctx ctx)
         {
             if (ctx.Data.pois == null) return;
+            // 23/12: POI colado nao nasce dentro do vizinho
+            // (ex.: fonte a 12 m da praca em Amargosa). Guarda o centro do que ja foi
+            // construido; o POI pulado continua no mapa/HUD.
+            var placedPoi = new List<Vector3>();
             foreach (OsmPoi poi in ctx.Data.pois)
             {
                 Vector3 pos = GeoMath.ToLocal(poi.lat, poi.lon, 0f);
                 Vector3 groundPos = OnGround(pos, 0f);
+                PoiType type = ClassifyPoi(poi);
+                string displayName = PoiDisplayName(poi, type, pos);
                 ctx.Result.Pois.Add(new PoiInfo
                 {
-                    Name = poi.name, Kind = poi.kind, Position = groundPos
+                    Name = displayName, Kind = poi.kind,
+                    Position = groundPos
                 });
+                bool open = type == PoiType.Square ||
+                            type == PoiType.Park ||
+                            type == PoiType.Pitch;
+                bool crowded = false;
+                foreach (Vector3 other in placedPoi)
+                {
+                    float dx = other.x - pos.x, dz = other.z - pos.z;
+                    float minDist = open ? 20f : 16f;
+                    if (dx * dx + dz * dz < minDist * minDist)
+                    { crowded = true; break; }
+                }
+                if (crowded) continue;
+                placedPoi.Add(pos);
+                BuildPoiAccess(ctx, pos, type);
 
                 // Frente virada para a rua mais próxima
                 Vector3 forward = NearestRoadDirection(ctx, pos);
                 Vector3 right = new Vector3(forward.z, 0f, -forward.x);
                 Vector3 origin = new Vector3(pos.x, groundPos.y - 0.25f, pos.z);
-                PoiType type = ClassifyPoi(poi);
                 // v0.7 colisão dos prédios de POI (praça/parque/
                 // quadra/posto ficam abertos de propósito)
                 if (type != PoiType.Square && type != PoiType.Park &&
@@ -2813,7 +3130,8 @@ namespace GemeoDigital
                                                 SignColors.Length], false);
                         break;
                 }
-                // Letreiro com o nome REAL do OpenStreetMap
+                // Letreiro: nome real so de lugar publico/escola/
+                // praca; comercio com nome generico (ver acima)
                 float signY = 4.15f, signZ = 5.48f;
                 if (type == PoiType.Square || type == PoiType.Park)
                 { signY = 2.6f; signZ = 9.68f; }
@@ -2825,8 +3143,48 @@ namespace GemeoDigital
                 { signZ = 6.95f; }
                 else if (type == PoiType.School)
                 { signZ = 4.80f; }
-                CreateSign(ctx, origin, right, forward, poi.name,
+                CreateSign(ctx, origin, right, forward, displayName,
                            signY, signZ, 11f);
+            }
+        }
+
+        /// <summary>Acesso do POI ate a rua (23/12): universidade,
+        /// estadio e escola de tempo integral ficam a 54-92 m da
+        /// via mais proxima nos dados — sem isto o predio flutua
+        /// no mato. Faixa de concreto seguindo o relevo, do POI
+        /// ate o ponto da rua mais perto; posicao real nao muda.</summary>
+        private static void BuildPoiAccess(Ctx ctx, Vector3 pos,
+                                           PoiType type)
+        {
+            Vector3 best = Vector3.zero;
+            float bestDist = float.MaxValue;
+            foreach (RoadPath road in ctx.Result.DrivableRoads)
+                foreach (Vector3 p in road.Points)
+                {
+                    float dx = p.x - pos.x, dz = p.z - pos.z;
+                    float d = dx * dx + dz * dz;
+                    if (d < bestDist) { bestDist = d; best = p; }
+                }
+            float dist = Mathf.Sqrt(bestDist);
+            if (dist < 18f || dist > 220f) return;
+            Vector3 dir = best - pos; dir.y = 0f; dir.Normalize();
+            Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+            float halfW = type == PoiType.School ||
+                          type == PoiType.Market ? 3.0f : 2.2f;
+            Color concrete = new Color(0.78f, 0.76f, 0.72f);
+            int steps = Mathf.Max(2, Mathf.CeilToInt(dist / 8f));
+            for (int i = 0; i < steps; i++)
+            {
+                Vector3 a = Vector3.Lerp(pos, best, (float)i / steps);
+                Vector3 b = Vector3.Lerp(pos, best,
+                                         (float)(i + 1) / steps);
+                a.y = GroundY(a.x, a.z) + 0.07f;
+                b.y = GroundY(b.x, b.z) + 0.07f;
+                ctx.B.Concrete.AddQuad(a - side * halfW,
+                                       a + side * halfW,
+                                       b + side * halfW,
+                                       b - side * halfW,
+                                       concrete, Vector3.up);
             }
         }
 
@@ -3613,7 +3971,7 @@ namespace GemeoDigital
             Box(ctx.B.Concrete, origin, right, forward, 0f, 5.85f, 0f,
                 14f, 0.35f, 10f, new Color(0.88f, 0.86f, 0.82f));
             // Vitrine do atlas (mercadoria, cartaz, porta de vidro)
-            // + andar de cima liso; o nome real vai no letreiro.
+            // + andar de cima liso; nome generico no letreiro.
             {
                 Vector3 faceR = FaceRight(forward);
                 int variant = Math.Abs(HashOf(origin)) %
@@ -3738,21 +4096,28 @@ namespace GemeoDigital
                         AddWire(ctx, prevCrossB, crossB, 0.85f);
                         AddWire(ctx, prevTop - Vector3.up * 1.9f,
                                 top - Vector3.up * 1.9f, 1.15f);
-                        // Ramais cruzando a rua (v0.8: teia densa da
-                        // foto — 3 ramais em alturas/ângulos variados
-                        // para as lojas do outro lado)
+                        // Ramais cruzando a rua (teia densa da foto:
+                        // 3 ramais em alturas/angulos variados para
+                        // as lojas do outro lado). 21/12: terminavam
+                        // a 5,5 m alem do meio-fio e 5,2-6,3 m de
+                        // altura — atras da fachada (que fica a
+                        // ~2,5-3,2 m do meio-fio), furando o predio
+                        // de dois andares ou flutuando sobre o
+                        // telhado da loja terrea. Agora o ramal
+                        // chega na linha da fachada, na altura do
+                        // padrao de entrada da loja.
                         for (int rw = 0; rw < 3; rw++)
                         {
                             if ((placed + rw) % 2 != 0 && rw > 0)
                                 continue;
                             Vector3 across = streetPoint +
                                 dir * ((rw - 1) * 7f) -
-                                side * (sideSign * (halfRoad + 5.5f));
+                                side * (sideSign * (halfRoad + 2.7f));
                             across = OnGround(across,
-                                              5.2f + rw * 0.55f);
+                                              4.0f + rw * 0.45f);
                             AddWire(ctx,
                                     top - Vector3.up * (1.9f - rw * 0.5f),
-                                    across, 0.65f + rw * 0.12f);
+                                    across, 0.55f + rw * 0.10f);
                         }
                         // feixe baixo extra ao longo da rua (telefonia)
                         AddWire(ctx, prevTop - Vector3.up * 2.6f,
@@ -3811,11 +4176,19 @@ namespace GemeoDigital
                     if (Vector3.Distance(b, ctx.Center) > 1600f) continue;
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
                     int s = rng.NextDouble() < 0.5 ? -1 : 1;
-                    // canteiro da calcada (antes: dentro do quintal)
-                    Vector3 pos = b + side * (s * (halfRoad + 1.05f));
+                    // Canteiro da calcada (antes: dentro do
+                    // quintal). 21/12: deslocada 6 m ao longo da
+                    // rua — poste e arvore caiam no mesmo ponto de
+                    // trecho (ambos a cada ~27 m no fim do trecho)
+                    // e a arvore nascia dentro do poste.
+                    Vector3 pos = b + dir * 6f +
+                        side * (s * (halfRoad + 1.05f));
                     pos = OnGround(pos, -0.1f);
                     if (rng.NextDouble() < 0.14) AddPalm(ctx, pos, rng);
-                    else AddTree(ctx, pos, rng, 0.9f + (float)rng.NextDouble() * 0.5f);
+                    // Auditoria 20/12: escala ate 1,4 dava copa de
+                    // ~7 m sobre rua de 6 m. Arvore de calcada menor.
+                    else AddTree(ctx, pos, rng,
+                                 0.8f + (float)rng.NextDouble() * 0.35f);
                     trees++;
                 }
             }
@@ -4105,8 +4478,12 @@ namespace GemeoDigital
 
                     Vector3 side = new Vector3(dir.z, 0f, -dir.x);
                     int s = rng.NextDouble() < 0.5 ? -1 : 1;
-                    // encostado na calçada, no sentido da via
-                    Vector3 pos = b + side * (s * (halfRoad - 1.15f));
+                    // 22/12: encostado no meio-fio (antes half-1,15
+                    // invadia 1,39 m da faixa na rua de 6 m e o
+                    // trafego atravessava o estacionado) e no meio
+                    // do trecho, nao em cima do no/esquina.
+                    Vector3 mid = (a + b) * 0.5f;
+                    Vector3 pos = mid + side * (s * (halfRoad - 0.98f));
                     pos = OnGround(pos, 0.08f);
                     CarType type = types[rng.Next(types.Length)];
                     int colorIndex;
@@ -4119,8 +4496,18 @@ namespace GemeoDigital
                     else colorIndex = rng.Next(CarFactory.PaintColors.Length);
 
                     // moto estacionada na calcada as vezes (interior!),
-                    // sem piloto e inclinada no pezinho
+                    // sem piloto e inclinada no pezinho. 22/12: ela
+                    // ficava na rua igual a carro; agora sobe na
+                    // calcada (0,55 m do meio-fio, fora da faixa do
+                    // pedestre) e vira obstaculo que ele desvia.
                     bool parkedMoto = rng.NextDouble() < 0.14;
+                    if (parkedMoto)
+                    {
+                        pos = mid + side * (s * (halfRoad + 0.55f));
+                        pos = OnGround(pos, 0.28f); // topo da calcada
+                        SidewalkObstacles.Add(new Vector4(
+                            pos.x, pos.z, 0.55f, 0f));
+                    }
                     GameObject car = parkedMoto
                         ? CarFactory.CreateMotorcycle(colorIndex, false)
                         : CarFactory.CreateCar(type, colorIndex,
@@ -4137,10 +4524,56 @@ namespace GemeoDigital
                     if (parkedMoto)
                         car.transform.rotation *=
                             Quaternion.Euler(0f, 0f, 9f);
+                    if (!parkedMoto)
+                    {
+                        // Registro p/ o trafego espremer ao passar +
+                        // colisao p/ o Joao (a pe ou no onibus) nao
+                        // atravessar o estacionado.
+                        float halfLen, halfWid, height;
+                        ParkedDims(type, out halfLen, out halfWid,
+                                   out height);
+                        ParkedCars.Add(new ParkedCarInfo
+                        {
+                            Position = pos,
+                            HalfLength = halfLen,
+                            HalfWidth = halfWid,
+                        });
+                        Vector3 right = new Vector3(facing.z, 0f,
+                                                    -facing.x);
+                        CollisionWorld.AddBox(pos, right, facing,
+                            halfWid, halfLen, pos.y - 0.1f,
+                            pos.y + height);
+                    }
                     placed++;
                 }
             }
             ctx.Result.ParkedCarCount = placed;
+        }
+
+        /// <summary>Meias-medidas reais dos tipos estacionados
+        /// (mesmas do CarFactory.Dims, sem espelho).</summary>
+        private static void ParkedDims(CarType type, out float halfLen,
+                                       out float halfWid,
+                                       out float height)
+        {
+            switch (type)
+            {
+                case CarType.Sedan:
+                    halfLen = 2.35f; halfWid = 0.90f; height = 1.46f;
+                    break;
+                case CarType.Pickup:
+                    halfLen = 2.66f; halfWid = 0.94f; height = 1.80f;
+                    break;
+                case CarType.Suv:
+                    halfLen = 2.30f; halfWid = 0.94f; height = 1.74f;
+                    break;
+                case CarType.Van:
+                    halfLen = 2.68f; halfWid = 0.99f; height = 2.02f;
+                    break;
+                default: // Hatch
+                    halfLen = 2.01f; halfWid = 0.87f; height = 1.50f;
+                    break;
+            }
         }
 
         // ---------- rua suja/habitada (v0.7) ----------
@@ -4202,6 +4635,7 @@ namespace GemeoDigital
                                            Vector3 dir, Vector3 side,
                                            int kind, System.Random rng)
         {
+            SidewalkObstacles.Add(new Vector4(pos.x, pos.z, 0.50f, 0f));
             switch (kind)
             {
                 case 0: // lixeira de rua com saco dentro

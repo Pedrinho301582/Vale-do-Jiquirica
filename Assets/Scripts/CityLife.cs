@@ -135,6 +135,11 @@ namespace GemeoDigital
             public float TurnTimer;
             public Quaternion TargetRot;
             public System.Random Rng;
+            // 22/12: guarda-chuva (null = nao tem, apressa na
+            // chuva) e desvio lateral p/ nao atravessar
+            // engradado/freezer/cavalete nem outra pessoa.
+            public GameObject Umbrella;
+            public float Dodge;
         }
 
         // ---------- estado ----------
@@ -316,7 +321,22 @@ namespace GemeoDigital
             Vector3 playerPos = _player != null
                 ? _player.position : _cityCenter;
             foreach (Pedestrian ped in _peds)
+            {
                 UpdatePedestrian(ped, dt, playerPos);
+                // 23/12: pedestre longe nao desenha (5 renderers
+                // x28 na Alta); a 450 m ele e sub-pixel. A logica
+                // e o renascimento perto do jogador continuam.
+                if (ped.Root != null)
+                {
+                    float dx = ped.Root.transform.position.x -
+                               playerPos.x;
+                    float dz = ped.Root.transform.position.z -
+                               playerPos.z;
+                    bool show = dx * dx + dz * dz < 450f * 450f;
+                    if (ped.Root.activeSelf != show)
+                        ped.Root.SetActive(show);
+                }
+            }
         }
 
         private void CreateSharedAssets()
@@ -955,7 +975,9 @@ namespace GemeoDigital
 
             var root = new GameObject("Pedestre");
             root.transform.SetParent(_root.transform, false);
-            float heightScale = 0.90f + (float)rng.NextDouble() * 0.18f;
+            // Auditoria 20/12: 0,90-1,08 dava pedestre de ate
+            // 1,94 m. Faixa adulta comum: 1,65-1,83 m.
+            float heightScale = 0.92f + (float)rng.NextDouble() * 0.10f;
             root.transform.localScale =
                 new Vector3(heightScale, heightScale, heightScale);
 
@@ -1059,6 +1081,26 @@ namespace GemeoDigital
                     UnityEngine.Rendering.ShadowCastingMode.Off;
                 shadowRenderer.receiveShadows = false;
             }
+
+            // Guarda-chuva de parte dos pedestres (22/12): aparece
+            // so quando chove; quem nao tem apressa o passo.
+            if (rng.NextDouble() < 0.60)
+            {
+                var umbGo = new GameObject("GuardaChuva");
+                umbGo.transform.SetParent(ped.Body, false);
+                umbGo.transform.localRotation =
+                    Quaternion.Euler(7f, 0f, -5f);
+                var ub = new MeshBuilder();
+                Color canopy = ShirtColors[rng.Next(ShirtColors.Length)];
+                ub.AddCone(new Vector3(0f, 1.98f, 0f), 0.54f, 0.20f,
+                           10, canopy);
+                ub.AddBeam(new Vector3(0.16f, 1.00f, 0.06f),
+                           new Vector3(0f, 2.14f, 0f), 0.014f,
+                           new Color(0.15f, 0.15f, 0.17f), 5);
+                AddPart(umbGo, ub, castShadow);
+                umbGo.SetActive(false);
+                ped.Umbrella = umbGo;
+            }
             return ped;
         }
 
@@ -1152,9 +1194,12 @@ namespace GemeoDigital
             ped.DirSign = ped.Rng.NextDouble() < 0.5 ? -1 : 1;
             ped.SideSign = ped.Rng.NextDouble() < 0.5 ? -1f : 1f;
             float width = CityBuilder.RoadWidth(bestRoad.Type);
-            float walkWidth = width >= 6f ? 1.6f : 1.15f;
+            // Mesma calcada do CityBuilder (2,3/1,6 m); anda na
+            // faixa de fora do meio-fio, fora da linha de poste/
+            // arvore (halfRoad + ~1,1 m).
+            float walkWidth = width >= 6f ? 2.3f : 1.6f;
             float jitter = ((float)ped.Rng.NextDouble() - 0.5f) * 0.44f;
-            float offset = width * 0.5f + walkWidth * 0.5f + jitter;
+            float offset = width * 0.5f + walkWidth * 0.62f + jitter;
             offset = Mathf.Min(offset, width * 0.5f + walkWidth - 0.28f);
             ped.SideOffset = ped.SideSign * offset;
             // Topo da calçada do CityBuilder = chão + 0,20 m.
@@ -1283,12 +1328,22 @@ namespace GemeoDigital
                 ped.StateTimer = 3f + (float)ped.Rng.NextDouble() * 7f;
             }
 
+            // Chuva (22/12): abre o guarda-chuva de quem tem; quem
+            // nao tem apressa o passo p/ sair da chuva.
+            bool raining = Bootstrap.Instance != null &&
+                           Bootstrap.Instance.IsRaining;
+            if (ped.Umbrella != null &&
+                ped.Umbrella.activeSelf != raining)
+                ped.Umbrella.SetActive(raining);
+            float effSpeed = ped.Speed *
+                (raining && ped.Umbrella == null ? 1.30f : 1f);
+
             var dirOut = new Vector3[1];
             Vector3 segDir;
             bool moving = !ped.Waiting && ped.TurnTimer <= 0f;
             if (moving)
             {
-                ped.S += ped.DirSign * ped.Speed * dt;
+                ped.S += ped.DirSign * effSpeed * dt;
                 if (ped.S >= ped.Length - 2f || ped.S <= 2f)
                 {
                     ped.S = Mathf.Clamp(ped.S, 2f,
@@ -1320,19 +1375,90 @@ namespace GemeoDigital
                 ped.Root.transform.rotation, ped.TargetRot,
                 Mathf.Clamp01(dt * 5f));
 
+            // Desvio lateral (22/12): obstaculo da calcada
+            // (engradado/freezer/cavalete/bagunca/moto), outro
+            // pedestre ou o Joao na frente -> sai de lado em vez
+            // de atravessar. Suavizado, volta sozinho depois.
+            {
+                Vector3 walkDir = segDir * ped.DirSign;
+                Vector3 walkRight = new Vector3(walkDir.z, 0f,
+                                                -walkDir.x);
+                float desiredDodge = 0f;
+                foreach (Vector4 ob in CityBuilder.SidewalkObstacles)
+                {
+                    // ob = (x do mundo, z do mundo, raio, -)
+                    float dx = ob.x - pos.x, dz = ob.y - pos.z;
+                    if (dx * dx + dz * dz > 9f) continue;
+                    Vector3 diff = new Vector3(dx, 0f, dz);
+                    float ahead = Vector3.Dot(diff, walkDir);
+                    if (ahead < -0.3f || ahead > 2.2f) continue;
+                    float side = Vector3.Dot(diff, walkRight);
+                    float reach = ob.z + 0.30f;
+                    if (Mathf.Abs(side) < reach)
+                    {
+                        float push = (reach - Mathf.Abs(side)) *
+                            (side >= 0f ? -1f : 1f);
+                        if (Mathf.Abs(push) > Mathf.Abs(desiredDodge))
+                            desiredDodge = push;
+                    }
+                }
+                foreach (Pedestrian other in _peds)
+                {
+                    if (other == ped || other.Root == null) continue;
+                    Vector3 diff = other.Root.transform.position - pos;
+                    diff.y = 0f;
+                    if (diff.sqrMagnitude > 4f) continue;
+                    float ahead = Vector3.Dot(diff, walkDir);
+                    if (ahead < 0f || ahead > 1.6f) continue;
+                    float side = Vector3.Dot(diff, walkRight);
+                    if (Mathf.Abs(side) < 0.55f)
+                    {
+                        float push = (0.55f - Mathf.Abs(side)) *
+                            (side >= 0f ? -1f : 1f);
+                        if (Mathf.Abs(push) > Mathf.Abs(desiredDodge))
+                            desiredDodge = push;
+                    }
+                }
+                if (!DriveSystem.IsDriving)
+                {
+                    Vector3 diff = playerPos - pos;
+                    diff.y = 0f;
+                    if (diff.sqrMagnitude < 4f)
+                    {
+                        float ahead = Vector3.Dot(diff, walkDir);
+                        float side = Vector3.Dot(diff, walkRight);
+                        if (ahead > 0f && ahead < 1.6f &&
+                            Mathf.Abs(side) < 0.55f)
+                        {
+                            float push = (0.55f - Mathf.Abs(side)) *
+                                (side >= 0f ? -1f : 1f);
+                            if (Mathf.Abs(push) >
+                                Mathf.Abs(desiredDodge))
+                                desiredDodge = push;
+                        }
+                    }
+                }
+                desiredDodge = Mathf.Clamp(desiredDodge, -0.65f, 0.65f);
+                ped.Dodge = Mathf.MoveTowards(ped.Dodge,
+                                              desiredDodge, dt * 1.1f);
+                pos += walkRight * ped.Dodge;
+            }
+
             // Passada: amplitude sobe/desce suave ao andar/parar.
             float ampTarget = moving ? 1f : 0f;
             ped.SwingAmp = Mathf.MoveTowards(ped.SwingAmp, ampTarget,
                                              dt * 2.2f);
             if (moving)
-                ped.Phase += dt * ped.Speed * 4.4f; // ~passo de 1,4 m
+                ped.Phase += dt * effSpeed * 4.4f; // ~passo de 1,4 m
             float swing = Mathf.Sin(ped.Phase) * ped.SwingAmp;
-            float legAngle = swing * 27f;
+            // 22/12: 27 graus fazia o pe varrer 0,89 m p/ passo de
+            // 0,71 m (deslizava 25%); 21 graus casa com o passo.
+            float legAngle = swing * 21f;
             ped.LegL.localRotation = Quaternion.Euler(legAngle, 0f, 0f);
             ped.LegR.localRotation = Quaternion.Euler(-legAngle, 0f, 0f);
             if (ped.ArmL != null)
             {
-                float armAngle = swing * 21f;
+                float armAngle = swing * 17f;
                 ped.ArmL.localRotation =
                     Quaternion.Euler(-armAngle, 0f, 4f);
                 ped.ArmR.localRotation =
