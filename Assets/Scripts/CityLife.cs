@@ -50,7 +50,8 @@ namespace GemeoDigital
     /// troca de mesh/material só na virada de fase — custo de CPU
     /// praticamente zero por frame.
     ///
-    /// Pedestres: 10 no Leve, 18 no Normal, 28 na Alta, andando na
+    /// Pedestres: 10 no Leve, 22 no Normal, 34 na Alta (25/12),
+    /// andando na
     /// calçada de ruas reais (deslocados para o lado da calçada,
     /// virando no fim do trecho), com velocidades, roupas, tons de
     /// pele e alturas variados. Alguns esperam parados (ponto de
@@ -140,6 +141,10 @@ namespace GemeoDigital
             // engradado/freezer/cavalete nem outra pessoa.
             public GameObject Umbrella;
             public float Dodge;
+            // 25/12: tipo de espera (0 ponto, 1 conversa,
+            // 2 celular, 3 vitrine) e se tem celular na mao.
+            public int WaitKind;
+            public bool HasPhone;
         }
 
         // ---------- estado ----------
@@ -161,6 +166,12 @@ namespace GemeoDigital
         private readonly List<Mesh> _ownedMeshes = new List<Mesh>();
         private readonly List<Material> _ownedMaterials =
             new List<Material>();
+        // Grade espacial dos obstaculos de calcada (25/12/2026):
+        // antes cada pedestre varria a lista da cidade inteira a
+        // cada frame (34 x milhares). Celula de 8 m, consulta 3x3.
+        private readonly Dictionary<long, List<Vector4>> _obGrid =
+            new Dictionary<long, List<Vector4>>();
+        private List<Vector4> _obSource;
 
         // Lentes acesas: o shader emite pela cor do VÉRTICE
         // (o.Emission = vertexLinear * _EmissionAlways), então cada
@@ -937,7 +948,7 @@ namespace GemeoDigital
             if (_walkRoads.Count == 0) return;
 
             int count = _quality == QualityLevel.Leve ? 10
-                      : _quality == QualityLevel.Alta ? 28 : 18;
+                      : _quality == QualityLevel.Alta ? 34 : 22;
             Vector3 anchor = _player != null
                 ? _player.position : _cityCenter;
             for (int i = 0; i < count; i++)
@@ -949,6 +960,7 @@ namespace GemeoDigital
                 if (rng.NextDouble() < 0.25)
                 {
                     ped.Waiting = true;
+                    ped.WaitKind = PickWaitKind(ped);
                     ped.StateTimer = 6f + (float)rng.NextDouble() * 16f;
                 }
                 _peds.Add(ped);
@@ -966,6 +978,17 @@ namespace GemeoDigital
             bool bald = !hat && rng.NextDouble() < 0.12;
             bool backpack = rng.NextDouble() < 0.25;
             bool bag = !backpack && rng.NextDouble() < 0.20;
+            // 25/12: vida de calcada - sacola de compras, mala,
+            // capacete na mao, bone, cabelo longo, barba, oculos.
+            bool shopping = rng.NextDouble() < 0.28;
+            bool suitcase = !shopping && rng.NextDouble() < 0.12;
+            bool helmet = !shopping && !suitcase &&
+                          rng.NextDouble() < 0.14;
+            bool cap = !hat && rng.NextDouble() < 0.18;
+            bool longHair = !hat && !cap && rng.NextDouble() < 0.30;
+            bool beard = rng.NextDouble() < 0.18;
+            bool sunglasses = rng.NextDouble() < 0.16;
+            bool cane = rng.NextDouble() < 0.08;
             Color accent = ShirtColors[rng.Next(ShirtColors.Length)];
             Color shoe = rng.NextDouble() < 0.5
                 ? new Color(0.92f, 0.92f, 0.90f)
@@ -991,6 +1014,8 @@ namespace GemeoDigital
                                                     Vector3.up),
             };
             if (rng.NextDouble() < 0.12) ped.Speed = 2.0f; // apressado
+            if (cane) ped.Speed = 0.72f; // passo curto, com bengala
+            ped.HasPhone = rng.NextDouble() < 0.42;
 
             // ---- corpo (tronco, cabeça, cabelo/chapéu, mochila) ----
             var bodyGo = new GameObject("Corpo");
@@ -1037,6 +1062,51 @@ namespace GemeoDigital
             if (bag)
                 b.AddBox(new Vector3(0.31f, 0.92f, 0f),
                          new Vector3(0.11f, 0.36f, 0.27f), accent);
+            if (cap)
+            {
+                b.AddSphereScaled(new Vector3(0f, 1.72f, -0.01f),
+                    new Vector3(0.145f, 0.10f, 0.145f), 10, 6, accent);
+                b.AddBox(new Vector3(0f, 1.70f, 0.19f),
+                         new Vector3(0.20f, 0.03f, 0.16f), accent);
+            }
+            if (longHair)
+                b.AddBox(new Vector3(0f, 1.42f, -0.13f),
+                         new Vector3(0.27f, 0.52f, 0.10f), hair);
+            if (beard)
+                b.AddBox(new Vector3(0f, 1.56f, 0.11f),
+                         new Vector3(0.17f, 0.16f, 0.08f), hair);
+            if (sunglasses)
+                b.AddBox(new Vector3(0f, 1.68f, 0.13f),
+                         new Vector3(0.22f, 0.06f, 0.04f),
+                         new Color(0.06f, 0.06f, 0.08f));
+            if (shopping)
+            {
+                // Sacola de compras generica na mao esquerda
+                b.AddBox(new Vector3(-0.34f, 0.62f, 0.10f),
+                         new Vector3(0.17f, 0.44f, 0.32f), accent);
+                b.AddBeam(new Vector3(-0.29f, 0.90f, 0.10f),
+                          new Vector3(-0.34f, 0.84f, 0.10f), 0.018f,
+                          accent * 0.8f, 5);
+            }
+            if (suitcase)
+            {
+                b.AddBox(new Vector3(0.42f, 0.30f, 0.05f),
+                         new Vector3(0.24f, 0.58f, 0.42f), accent);
+                b.AddBeam(new Vector3(0.42f, 0.60f, 0.05f),
+                          new Vector3(0.30f, 0.88f, 0.08f), 0.02f,
+                          new Color(0.15f, 0.15f, 0.17f), 5);
+            }
+            if (helmet)
+                b.AddSphereScaled(new Vector3(0.34f, 0.78f, 0.10f),
+                    new Vector3(0.15f, 0.13f, 0.17f), 9, 6, accent);
+            if (cane)
+                b.AddBeam(new Vector3(0.30f, 0.88f, 0.12f),
+                          new Vector3(0.36f, 0.02f, 0.22f), 0.02f,
+                          new Color(0.40f, 0.28f, 0.16f), 5);
+            if (ped.HasPhone && !swingArms)
+                b.AddBox(new Vector3(0.29f, 0.96f, 0.16f),
+                         new Vector3(0.09f, 0.17f, 0.02f),
+                         new Color(0.08f, 0.08f, 0.10f));
             if (!swingArms)
             {
                 // Leve: braços modelados no corpo (levemente dobrados);
@@ -1063,9 +1133,11 @@ namespace GemeoDigital
             if (swingArms)
             {
                 ped.ArmL = CreateArm(ped.Body, -1, shirt, skin,
-                                     _quality == QualityLevel.Alta);
+                                     _quality == QualityLevel.Alta,
+                                     false);
                 ped.ArmR = CreateArm(ped.Body, 1, shirt, skin,
-                                     _quality == QualityLevel.Alta);
+                                     _quality == QualityLevel.Alta,
+                                     ped.HasPhone);
             }
             else
             {
@@ -1126,7 +1198,8 @@ namespace GemeoDigital
         }
 
         private Transform CreateArm(Transform parent, int side, Color shirt,
-                                    Color skin, bool castShadow)
+                                    Color skin, bool castShadow,
+                                    bool phone)
         {
             var go = new GameObject(side < 0 ? "BracoE" : "BracoD");
             go.transform.SetParent(parent, false);
@@ -1138,8 +1211,21 @@ namespace GemeoDigital
             b.AddBeam(Vector3.zero, elbow, 0.058f, shirt, 6);
             b.AddBeam(elbow, hand, 0.045f, skin, 6);
             b.AddSphere(hand, 0.05f, 7, 5, skin);
+            if (phone)
+                b.AddBox(hand + new Vector3(0f, 0.05f, 0.04f),
+                         new Vector3(0.09f, 0.17f, 0.02f),
+                         new Color(0.08f, 0.08f, 0.10f));
             AddPart(go, b, castShadow);
             return go.transform;
+        }
+
+        private static int PickWaitKind(Pedestrian ped)
+        {
+            double r = ped.Rng.NextDouble();
+            if (r < 0.40) return 0;              // ponto de onibus
+            if (r < 0.65) return 1;              // conversa
+            if (r < 0.85) return ped.HasPhone ? 2 : 0; // celular
+            return 3;                            // vitrine
         }
 
         private void AddPart(GameObject go, MeshBuilder builder,
@@ -1167,7 +1253,8 @@ namespace GemeoDigital
                 RoadPath road = PickWalkRoad(ped.Rng);
                 float s = 4f + (float)ped.Rng.NextDouble() *
                           Mathf.Max(1f, road.Length - 8f);
-                Vector3 pos = RoadPointAt(road, s, null);
+                Vector3 unusedDir;
+                Vector3 pos = RoadPointAt(road, s, out unusedDir);
                 float dist = DistXZ(pos, anchor);
                 float lo = attempt < 45 ? minDist : 0f;
                 float hi = attempt < 45 ? maxDist : maxDist * 1.8f;
@@ -1239,10 +1326,10 @@ namespace GemeoDigital
         /// <summary>Ponto da rua no comprimento s (e direção do trecho,
         /// se dirOut for passado como vetor de 1 posição).</summary>
         private Vector3 RoadPointAt(RoadPath road, float s,
-                                    Vector3[] dirOut)
+                                    out Vector3 dirOut)
         {
             return RoadPointAt(road, CumulativeLengthsCached(road),
-                               s, dirOut);
+                               s, out dirOut);
         }
 
         private float[] CumulativeLengthsCached(RoadPath road)
@@ -1257,7 +1344,7 @@ namespace GemeoDigital
         }
 
         private static Vector3 RoadPointAt(RoadPath road, float[] cum,
-                                           float s, Vector3[] dirOut)
+                                           float s, out Vector3 dirOut)
         {
             int last = road.Points.Count - 1;
             s = Mathf.Clamp(s, 0f, cum[last]);
@@ -1267,11 +1354,10 @@ namespace GemeoDigital
             float t = (s - cum[i - 1]) / segLen;
             Vector3 a = road.Points[i - 1];
             Vector3 b = road.Points[i];
-            if (dirOut != null)
             {
                 Vector3 dir = b - a;
                 dir.y = 0f;
-                dirOut[0] = dir.sqrMagnitude > 0.0001f
+                dirOut = dir.sqrMagnitude > 0.0001f
                     ? dir.normalized : Vector3.forward;
             }
             return Vector3.Lerp(a, b, t);
@@ -1280,22 +1366,46 @@ namespace GemeoDigital
         /// <summary>Posição/rotação imediatas (nascimento/renascimento).</summary>
         private void SnapPedestrian(Pedestrian ped)
         {
-            var dirOut = new Vector3[1];
-            Vector3 pos = PedPosition(ped, dirOut);
+            Vector3 dirOut;
+            Vector3 pos = PedPosition(ped, out dirOut);
             ped.Root.transform.position = pos;
-            Vector3 walkDir = dirOut[0] * ped.DirSign;
+            Vector3 walkDir = dirOut * ped.DirSign;
             ped.TargetRot = Quaternion.LookRotation(walkDir, Vector3.up);
             ped.Root.transform.rotation = ped.TargetRot;
         }
 
-        private Vector3 PedPosition(Pedestrian ped, Vector3[] dirOut)
+        private Vector3 PedPosition(Pedestrian ped, out Vector3 dirOut)
         {
-            Vector3 center = RoadPointAt(ped.Road, ped.Cum, ped.S, dirOut);
-            Vector3 dir = dirOut[0];
+            Vector3 center = RoadPointAt(ped.Road, ped.Cum, ped.S,
+                                         out dirOut);
+            Vector3 dir = dirOut;
             Vector3 right = new Vector3(dir.z, 0f, -dir.x);
             Vector3 pos = center + right * ped.SideOffset;
             pos.y = TerrainHeight.Sample(pos.x, pos.z) + ped.YOffset;
             return pos;
+        }
+
+        private void EnsureObstacleGrid()
+        {
+            List<Vector4> src = CityBuilder.SidewalkObstacles;
+            if (src == _obSource) return;
+            _obSource = src;
+            _obGrid.Clear();
+            if (src == null) return;
+            foreach (Vector4 ob in src)
+            {
+                long key = ((long)(Mathf.FloorToInt(ob.x / 8f) +
+                                   100000) << 32) |
+                           (uint)(Mathf.FloorToInt(ob.y / 8f) +
+                                  100000);
+                List<Vector4> cell;
+                if (!_obGrid.TryGetValue(key, out cell))
+                {
+                    cell = new List<Vector4>();
+                    _obGrid[key] = cell;
+                }
+                cell.Add(ob);
+            }
         }
 
         private void UpdatePedestrian(Pedestrian ped, float dt,
@@ -1323,8 +1433,9 @@ namespace GemeoDigital
             }
             else if (ped.TurnTimer <= 0f && ped.StateTimer <= 0f)
             {
-                // Pausa ocasional: vitrine, celular, conversa.
+                // Pausa ocasional: ponto, conversa, celular, vitrine.
                 ped.Waiting = true;
+                ped.WaitKind = PickWaitKind(ped);
                 ped.StateTimer = 3f + (float)ped.Rng.NextDouble() * 7f;
             }
 
@@ -1338,7 +1449,6 @@ namespace GemeoDigital
             float effSpeed = ped.Speed *
                 (raining && ped.Umbrella == null ? 1.30f : 1f);
 
-            var dirOut = new Vector3[1];
             Vector3 segDir;
             bool moving = !ped.Waiting && ped.TurnTimer <= 0f;
             if (moving)
@@ -1355,8 +1465,7 @@ namespace GemeoDigital
             }
             if (ped.TurnTimer > 0f) ped.TurnTimer -= dt;
 
-            Vector3 pos = PedPosition(ped, dirOut);
-            segDir = dirOut[0];
+            Vector3 pos = PedPosition(ped, out segDir);
 
             // Direção alvo: andando = sentido da rua; esperando =
             // de frente para a rua (ponto de ônibus).
@@ -1364,7 +1473,15 @@ namespace GemeoDigital
             if (ped.Waiting)
             {
                 Vector3 right = new Vector3(segDir.z, 0f, -segDir.x);
-                faceDir = right * -ped.SideSign;
+                if (ped.WaitKind == 1)
+                    // Conversa: de lado na calcada, gesticulando
+                    faceDir = segDir * (ped.Phase > 3.14f ? 1f : -1f);
+                else if (ped.WaitKind == 3)
+                    // Vitrine: de frente para a casa/loja
+                    faceDir = right * ped.SideSign;
+                else
+                    // Ponto/celular: de frente para a rua
+                    faceDir = right * -ped.SideSign;
             }
             else
             {
@@ -1384,22 +1501,35 @@ namespace GemeoDigital
                 Vector3 walkRight = new Vector3(walkDir.z, 0f,
                                                 -walkDir.x);
                 float desiredDodge = 0f;
-                foreach (Vector4 ob in CityBuilder.SidewalkObstacles)
+                EnsureObstacleGrid();
+                int ocx = Mathf.FloorToInt(pos.x / 8f);
+                int ocz = Mathf.FloorToInt(pos.z / 8f);
+                for (int gx = ocx - 1; gx <= ocx + 1; gx++)
+                for (int gz = ocz - 1; gz <= ocz + 1; gz++)
                 {
-                    // ob = (x do mundo, z do mundo, raio, -)
-                    float dx = ob.x - pos.x, dz = ob.y - pos.z;
-                    if (dx * dx + dz * dz > 9f) continue;
-                    Vector3 diff = new Vector3(dx, 0f, dz);
-                    float ahead = Vector3.Dot(diff, walkDir);
-                    if (ahead < -0.3f || ahead > 2.2f) continue;
-                    float side = Vector3.Dot(diff, walkRight);
-                    float reach = ob.z + 0.30f;
-                    if (Mathf.Abs(side) < reach)
+                    List<Vector4> cell;
+                    if (!_obGrid.TryGetValue(
+                            ((long)(gx + 100000) << 32) |
+                            (uint)(gz + 100000), out cell))
+                        continue;
+                    foreach (Vector4 ob in cell)
                     {
-                        float push = (reach - Mathf.Abs(side)) *
-                            (side >= 0f ? -1f : 1f);
-                        if (Mathf.Abs(push) > Mathf.Abs(desiredDodge))
-                            desiredDodge = push;
+                        // ob = (x do mundo, z do mundo, raio, -)
+                        float dx = ob.x - pos.x, dz = ob.y - pos.z;
+                        if (dx * dx + dz * dz > 9f) continue;
+                        Vector3 diff = new Vector3(dx, 0f, dz);
+                        float ahead = Vector3.Dot(diff, walkDir);
+                        if (ahead < -0.3f || ahead > 2.2f) continue;
+                        float side = Vector3.Dot(diff, walkRight);
+                        float reach = ob.z + 0.30f;
+                        if (Mathf.Abs(side) < reach)
+                        {
+                            float push = (reach - Mathf.Abs(side)) *
+                                (side >= 0f ? -1f : 1f);
+                            if (Mathf.Abs(push) >
+                                Mathf.Abs(desiredDodge))
+                                desiredDodge = push;
+                        }
                     }
                 }
                 foreach (Pedestrian other in _peds)
@@ -1459,10 +1589,31 @@ namespace GemeoDigital
             if (ped.ArmL != null)
             {
                 float armAngle = swing * 17f;
-                ped.ArmL.localRotation =
-                    Quaternion.Euler(-armAngle, 0f, 4f);
-                ped.ArmR.localRotation =
-                    Quaternion.Euler(armAngle, 0f, -4f);
+                if (ped.Waiting && ped.WaitKind == 2)
+                {
+                    // Celular: braco direito levantado na frente
+                    ped.ArmL.localRotation =
+                        Quaternion.Euler(-6f, 0f, 4f);
+                    ped.ArmR.localRotation =
+                        Quaternion.Euler(-52f, 0f, -10f);
+                }
+                else if (ped.Waiting && ped.WaitKind == 1)
+                {
+                    // Conversa: gesto com as maos
+                    float gesture =
+                        Mathf.Sin(_time * 2.6f + ped.Phase) * 14f;
+                    ped.ArmL.localRotation =
+                        Quaternion.Euler(-24f + gesture, 0f, 8f);
+                    ped.ArmR.localRotation =
+                        Quaternion.Euler(-24f - gesture, 0f, -8f);
+                }
+                else
+                {
+                    ped.ArmL.localRotation =
+                        Quaternion.Euler(-armAngle, 0f, 4f);
+                    ped.ArmR.localRotation =
+                        Quaternion.Euler(armAngle, 0f, -4f);
+                }
             }
 
             // Corpo: sobe e desce a cada passo, gira e balança leve.
@@ -1471,8 +1622,10 @@ namespace GemeoDigital
             float idleSway = ped.Waiting
                 ? Mathf.Sin(_time * 0.8f + ped.Phase) * 1.2f : 0f;
             ped.Body.localPosition = new Vector3(0f, bob, 0f);
+            float phonePitch = ped.Waiting && ped.WaitKind == 2
+                ? 13f : 0f; // cabeca baixa no celular
             ped.Body.localRotation = Quaternion.Euler(
-                ped.SwingAmp * 3.5f,               // leve inclinação
+                ped.SwingAmp * 3.5f + phonePitch, // inclinacao
                 swing * 4.5f,                      // ombros giram
                 swing * 3.0f + idleSway);          // balanço lateral
 

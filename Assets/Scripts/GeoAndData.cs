@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -121,7 +122,7 @@ namespace GemeoDigital
         public Vector3 Position;
     }
 
-    /// <summary>Qualidade gráfica (botão no HUD, salva em PlayerPrefs).
+    /// <summary>Qualidade gráfica (Ajustes do celular do jogo, salva em PlayerPrefs).
     /// Leve é o padrão no Android (Moto G60 / Snapdragon 732G).</summary>
     public enum QualityLevel { Leve = 0, Normal = 1, Alta = 2 }
 
@@ -148,105 +149,203 @@ namespace GemeoDigital
     }
 
     /// <summary>
-    /// FONTE ÚNICA DE ALTURA (v0.8 — "faça o relevo correto, eu não
-    /// moro dentro da terra"). Antes havia três verdades: Sample
-    /// bilinear SRTM (250 m) mandava em rua/casa/jogador, triângulos
-    /// de 32–60 m mandavam no visual e o fade de borda só existia no
-    /// visual — resultado medido: asfalto enterrado até ~0,8 m no
-    /// miolo e enterramento/flutuação de dezenas de metros longe do
-    /// centro. Agora tudo lê o MESMO campo pré-computado:
-    ///  1) SRTM bilinear suavizado (quebras de célula de 250 m fora);
-    ///  2) bancada de rua: perfil de cada via suavizado ao longo do
-    ///     traçado (rampa limitada), constante na largura, com
-    ///     corte/aterro (talude) misturado no terreno ao redor;
-    ///  3) fade de borda DENTRO do campo (rua/jogador acompanham).
-    /// Sample() interpola o campo nos mesmos triângulos da malha do
-    /// terreno (passo FieldStep), então o chão calculado é o chão
-    /// desenhado: pé/roda sempre no chão, em qualquer rua.
+    /// FONTE ÚNICA DE ALTURA DO VALE INTEIRO (25/12/2026, viagem
+    /// entre cidades no Unity). Antes cada cidade nascia no seu
+    /// zero e só uma existia por vez: Amargosa ficaria 175 m fora
+    /// do lugar numa viagem de estrada (Laje -52 m, Ubaíra +146 m,
+    /// Jiquiriçá +121 m em relação a Mutuípe). Agora a altura do
+    /// mundo é a altitude real menos a de Mutuípe (222,9 m na
+    /// grade fina Terrarium z13 de 25/12/2026), e a
+    /// fonte única cobre a região toda, nesta ordem:
+    ///  1) campo detalhado da cidade carregada mais perto (SRTM
+    ///     suavizado + bancada de rua/rodovia com corte/aterro,
+    ///     fade de borda para o relevo regional dentro do campo);
+    ///  2) perfil da rodovia de ligação (ValeWorld: traçado real
+    ///     do OpenStreetMap, perfil suavizado com rampa máx. 12%,
+    ///     talude misturado no terreno até ~40 m do eixo);
+    ///  3) relevo regional (Terrarium/AWS Open Data, grade ~100 m).
+    /// Sample() interpola o campo nos mesmos triângulos da malha
+    /// do terreno da cidade, então o chão calculado é o chão
+    /// desenhado: pé/roda sempre no chão, na cidade e na estrada.
+    /// Duas cidades vizinhas podem estar carregadas ao mesmo tempo
+    /// (streaming da viagem); cada uma guarda o seu campo.
     /// </summary>
     public static class TerrainHeight
     {
         public const float FieldStep = 10f;
         public const float FieldExt = 4000f;
+        /// <summary>Altitude de referência: Mutuípe vira o zero do
+        /// mundo e as outras cidades entram na altura real delas.</summary>
+        public const float ReferenceAlt = 222.9f;
 
-        private static ElevationData _data;
-        private static Vector3 _center;
-        private static float[] _field;
-        private static int _fn;
-
-        public static bool HasData { get { return _data != null; } }
-        public static ElevationData Data { get { return _data; } }
-        public static Vector3 Center { get { return _center; } }
-        public static bool HasField { get { return _field != null; } }
-
-        public static void Set(ElevationData data)
+        private class CityField
         {
-            _data = (data != null && data.h != null && data.n > 1 &&
-                     data.h.Length >= data.n * data.n) ? data : null;
-            _field = null;
-            if (_data != null)
-                _center = GeoMath.ToLocal(_data.centerLat, _data.centerLon, 0f);
+            public string Slug;
+            public Vector3 Center;
+            public float[] Field;
+            public int Fn;
         }
 
-        public static void Clear() { _data = null; _field = null; }
+        private static readonly Dictionary<string, ElevationData>
+            _elevations = new Dictionary<string, ElevationData>();
+        private static readonly Dictionary<string, CityField>
+            _fields = new Dictionary<string, CityField>();
 
-        /// <summary>Altura SRTM crua (bilinear, clamp na borda).</summary>
-        public static float RawSample(float x, float z)
+        public static bool HasData { get { return _elevations.Count > 0; } }
+        public static bool HasField { get { return _fields.Count > 0; } }
+        public static bool HasFieldFor(string slug)
         {
-            if (_data == null) return 0f;
-            int n = _data.n;
-            float fx = Mathf.Clamp01((x - _center.x + _data.ext) /
-                                     (2f * _data.ext)) * (n - 1);
-            float fz = Mathf.Clamp01((z - _center.z + _data.ext) /
-                                     (2f * _data.ext)) * (n - 1);
+            return slug != null && _fields.ContainsKey(slug);
+        }
+
+        /// <summary>Registra o relevo SRTM de uma cidade (as cinco
+        /// entram na abertura do mundo, mesmo sem a cidade
+        /// construída: o perfil da rodovia encosta nelas).</summary>
+        public static void RegisterElevation(ElevationData data)
+        {
+            if (data == null || data.slug == null || data.h == null ||
+                data.n <= 1 || data.h.Length < data.n * data.n)
+                return;
+            _elevations[data.slug] = data;
+        }
+
+        public static ElevationData ElevationFor(string slug)
+        {
+            ElevationData data;
+            return slug != null && _elevations.TryGetValue(slug, out data)
+                ? data : null;
+        }
+
+        /// <summary>Deslocamento de altitude da cidade no mundo
+        /// (baseAlt real - Mutuípe). Sem dado: 0.</summary>
+        public static float BaseOffset(string slug)
+        {
+            ElevationData data = ElevationFor(slug);
+            return data != null ? data.baseAlt - ReferenceAlt : 0f;
+        }
+
+        /// <summary>Altura SRTM crua da cidade (bilinear, clamp na
+        /// borda), já na altitude do mundo.</summary>
+        public static float RawSampleFor(string slug, float x, float z)
+        {
+            ElevationData data = ElevationFor(slug);
+            if (data == null) return 0f;
+            Vector3 center = GeoMath.ToLocal(data.centerLat,
+                                             data.centerLon, 0f);
+            return RawSampleData(data, center, x, z);
+        }
+
+        /// <summary>Mesma conta do RawSampleFor com dado/centro ja
+        /// resolvidos: o preenchimento do campo (801x801 celulas)
+        /// nao repete busca no dicionario nem conversao por celula.
+        /// Valores identicos, bit a bit.</summary>
+        private static float RawSampleData(ElevationData data,
+                                           Vector3 center,
+                                           float x, float z)
+        {
+            int n = data.n;
+            float fx = Mathf.Clamp01((x - center.x + data.ext) /
+                                     (2f * data.ext)) * (n - 1);
+            float fz = Mathf.Clamp01((z - center.z + data.ext) /
+                                     (2f * data.ext)) * (n - 1);
             int ix = Mathf.Min(Mathf.FloorToInt(fx), n - 2);
             int iz = Mathf.Min(Mathf.FloorToInt(fz), n - 2);
             float tx = fx - ix, tz = fz - iz;
-            float[] h = _data.h;
+            float[] h = data.h;
             float h00 = h[iz * n + ix],     h10 = h[iz * n + ix + 1];
             float h01 = h[(iz + 1) * n + ix], h11 = h[(iz + 1) * n + ix + 1];
             float a = Mathf.Lerp(h00, h10, tx);
             float b = Mathf.Lerp(h01, h11, tx);
-            return Mathf.Lerp(a, b, tz);
+            return Mathf.Lerp(a, b, tz) + data.baseAlt - ReferenceAlt;
         }
 
-        /// <summary>Uma via para a bancada: polilinha XZ + meia-largura.</summary>
+        /// <summary>SRTM cru da cidade registrada mais perto.</summary>
+        public static float RawSample(float x, float z)
+        {
+            string best = null;
+            float bestDist = float.MaxValue;
+            foreach (KeyValuePair<string, ElevationData> pair in _elevations)
+            {
+                Vector3 c = GeoMath.ToLocal(pair.Value.centerLat,
+                                            pair.Value.centerLon, 0f);
+                float dx = x - c.x, dz = z - c.z;
+                float d = dx * dx + dz * dz;
+                if (d < bestDist) { bestDist = d; best = pair.Key; }
+            }
+            return best != null ? RawSampleFor(best, x, z) : 0f;
+        }
+
+        /// <summary>Uma via para a bancada: polilinha XZ + meia-largura.
+        /// UsePointHeights: o Y de cada ponto já é o perfil pronto
+        /// (rodovia de ligação) e a bancada só carimba, sem
+        /// re-suavizar nem limitar a rampa de novo.</summary>
         public class RoadBench
         {
             public List<Vector3> Points;
             public float HalfWidth;
+            public bool UsePointHeights;
         }
 
-        /// <summary>Constrói o campo único (chamar antes de erguer a
-        /// cidade; ruas vêm do OSM já convertidas para metros).</summary>
-        public static void BuildField(Vector3 center, List<RoadBench> roads)
+        /// <summary>Constrói o campo detalhado de uma cidade (chamar
+        /// antes de erguer a cidade; ruas vêm do OSM já convertidas
+        /// para metros, rodovias vêm do ValeWorld).</summary>
+        public static void BuildField(string slug, Vector3 center,
+                                      List<RoadBench> roads)
         {
-            _center = center;
-            _fn = Mathf.RoundToInt(FieldExt * 2f / FieldStep) + 1;
-            int n = _fn;
+            IEnumerator steps = BuildFieldSteps(slug, center, roads);
+            while (steps.MoveNext()) { }
+        }
+
+        /// <summary>Campo fatiado por frames (25/12/2026, streaming
+        /// sem engasgo): preencher 801x801 celulas + 2 passadas de
+        /// blur + carimbo das bancadas era o maior bloco sincrono
+        /// da cidade vizinha, antes ate do primeiro yield. Mesma
+        /// ordem e mesma matematica: o campo final e identico. O
+        /// campo so entra em _fields no FIM — durante a obra o
+        /// Sample continua lendo a cidade atual/regional, nunca
+        /// um campo pela metade.</summary>
+        public static IEnumerator BuildFieldSteps(string slug,
+            Vector3 center, List<RoadBench> roads)
+        {
+            int fn = Mathf.RoundToInt(FieldExt * 2f / FieldStep) + 1;
+            int n = fn;
             var f = new float[n * n];
+            float offset = BaseOffset(slug);
+            ElevationData elev = ElevationFor(slug);
+            Vector3 elevCenter = elev != null
+                ? GeoMath.ToLocal(elev.centerLat, elev.centerLon, 0f)
+                : Vector3.zero;
             for (int iz = 0; iz < n; iz++)
+            {
+                if (iz > 0 && iz % 24 == 0) yield return null;
                 for (int ix = 0; ix < n; ix++)
                 {
                     float x = center.x - FieldExt + ix * FieldStep;
                     float z = center.z - FieldExt + iz * FieldStep;
-                    float y = RawSample(x, z);
-                    // Fade de borda dentro do campo: longe do centro o
-                    // relevo desce ao plano base e rua/jogador descem
-                    // junto (antes só o visual descia: dezenas de
-                    // metros de enterramento/flutuação).
+                    float y = elev != null
+                        ? RawSampleData(elev, elevCenter, x, z) : 0f;
+                    // Fade de borda dentro do campo: longe do centro
+                    // o relevo da cidade encontra o relevo regional
+                    // (antes descia a um plano fixo e furaria os
+                    // vales da viagem entre cidades).
                     float dx = x - center.x, dz = z - center.z;
                     float dist = Mathf.Sqrt(dx * dx + dz * dz);
                     float fade = Mathf.Clamp01((3950f - dist) / 650f);
                     fade = fade * fade * (3f - 2f * fade);
-                    f[iz * n + ix] = Mathf.Lerp(-0.35f, y, fade);
+                    float outside = ValeWorld.HasRegional
+                        ? ValeWorld.RegionalSample(x, z)
+                        : offset - 0.35f;
+                    f[iz * n + ix] = Mathf.Lerp(outside, y, fade);
                 }
-            // Suaviza as quebras de gradiente da célula SRTM de 250 m
-            // (duas passadas de blur 3x3 = ~30 m de janela).
+            }
+            // Suaviza as quebras de gradiente da grade fina de 25 m
+            // (duas passadas de blur 3x3 no campo de 10 m = ~30 m).
             for (int pass = 0; pass < 2; pass++)
             {
                 var src = (float[])f.Clone();
                 for (int iz = 1; iz < n - 1; iz++)
+                {
+                    if (iz % 24 == 0) yield return null;
                     for (int ix = 1; ix < n - 1; ix++)
                     {
                         float sum = 0f;
@@ -255,10 +354,79 @@ namespace GemeoDigital
                                 sum += src[(iz + dz) * n + ix + dx];
                         f[iz * n + ix] = sum / 9f;
                     }
+                }
             }
             if (roads != null && roads.Count > 0)
-                ApplyRoadBenches(center, f, n, roads);
-            _field = f;
+            {
+                IEnumerator benchSteps =
+                    ApplyRoadBenchesSteps(center, f, n, roads);
+                while (benchSteps.MoveNext()) yield return null;
+            }
+            _fields[slug] = new CityField
+            {
+                Slug = slug, Center = center, Field = f, Fn = fn
+            };
+        }
+
+        /// <summary>Descarrega o campo da cidade que saiu do
+        /// streaming (o relevo regional/rodovia assume o lugar).</summary>
+        public static void RemoveField(string slug)
+        {
+            if (slug != null) _fields.Remove(slug);
+        }
+
+        private static CityField NearestField(float x, float z,
+                                              out float dist)
+        {
+            CityField best = null;
+            dist = float.MaxValue;
+            foreach (KeyValuePair<string, CityField> pair in _fields)
+            {
+                float dx = x - pair.Value.Center.x;
+                float dz = z - pair.Value.Center.z;
+                float d = Mathf.Sqrt(dx * dx + dz * dz);
+                if (d < dist) { dist = d; best = pair.Value; }
+            }
+            return best;
+        }
+
+        private static float FieldSampleAt(CityField field,
+                                           float x, float z)
+        {
+            int n = field.Fn;
+            float fx = Mathf.Clamp((x - field.Center.x + FieldExt) /
+                                   FieldStep, 0f, n - 1.001f);
+            float fz = Mathf.Clamp((z - field.Center.z + FieldExt) /
+                                   FieldStep, 0f, n - 1.001f);
+            int ix = (int)fx, iz = (int)fz;
+            float tx = fx - ix, tz = fz - iz;
+            float[] f = field.Field;
+            float h00 = f[iz * n + ix];
+            float h10 = f[iz * n + ix + 1];
+            float h01 = f[(iz + 1) * n + ix];
+            float h11 = f[(iz + 1) * n + ix + 1];
+            // Triângulos da malha: (p00,p01,p11) se tz>=tx, senão
+            // (p00,p11,p10) — idêntico ao desenho.
+            if (tz >= tx)
+                return h00 + (h01 - h00) * tz + (h11 - h01) * tx;
+            return h00 + (h10 - h00) * tx + (h11 - h10) * tz;
+        }
+
+        /// <summary>Altura do campo detalhado se o ponto estiver
+        /// dentro de uma cidade carregada (o terreno regional usa
+        /// para descer por baixo do terreno da cidade).</summary>
+        public static bool TryFieldSample(float x, float z,
+                                          out float height,
+                                          out float distToCenter)
+        {
+            CityField field = NearestField(x, z, out distToCenter);
+            if (field == null || distToCenter > FieldExt)
+            {
+                height = 0f;
+                return false;
+            }
+            height = FieldSampleAt(field, x, z);
+            return true;
         }
 
         private static float FieldAt(float[] f, int n, Vector3 center,
@@ -276,17 +444,18 @@ namespace GemeoDigital
             return Mathf.Lerp(a, b, tz);
         }
 
-        /// <summary>Bancada de rua (corte/aterro): perfil suavizado ao
-        /// longo de cada via, plano de lado, talude misturado.</summary>
-        private static void ApplyRoadBenches(Vector3 center, float[] f,
+        private static IEnumerator ApplyRoadBenchesSteps(
+            Vector3 center, float[] f,
                                              int n, List<RoadBench> roads)
         {
             var wSum = new float[n * n];
             var hSum = new float[n * n];
             var pts = new List<Vector3>(256);
             var prof = new List<float>(256);
+            int roadIndex = 0;
             foreach (RoadBench road in roads)
             {
+                if (++roadIndex % 8 == 0) yield return null;
                 if (road.Points == null || road.Points.Count < 2) continue;
                 // Reamostra a cada ~5 m
                 pts.Clear(); prof.Clear();
@@ -306,7 +475,11 @@ namespace GemeoDigital
                 pts.Add(road.Points[road.Points.Count - 1]);
                 if (pts.Count < 2) continue;
                 for (int i = 0; i < pts.Count; i++)
-                    prof.Add(FieldAt(f, n, center, pts[i].x, pts[i].z));
+                    prof.Add(road.UsePointHeights
+                        ? pts[i].y
+                        : FieldAt(f, n, center, pts[i].x, pts[i].z));
+                if (!road.UsePointHeights)
+                {
                 // Perfil suavizado: média móvel ~85 m (janela 17x5 m),
                 // duas passadas; depois limita a rampa a 15%.
                 for (int pass = 0; pass < 2; pass++)
@@ -339,6 +512,7 @@ namespace GemeoDigital
                     prof[i] = Mathf.Clamp(prof[i], prof[i + 1] - maxDy,
                                           prof[i + 1] + maxDy);
                 }
+                }
                 // Carimba a bancada: peso 1 até meia-largura+2 m
                 // (pista+calçada), talude suave até +11 m.
                 float flatR = road.HalfWidth + 4.0f;
@@ -346,6 +520,7 @@ namespace GemeoDigital
                 int cellR = Mathf.CeilToInt(taludeR / FieldStep);
                 for (int i = 0; i < pts.Count; i++)
                 {
+                    if (i > 0 && i % 512 == 0) yield return null;
                     float px = pts[i].x, pz = pts[i].z;
                     int cx = Mathf.RoundToInt((px - center.x + FieldExt) /
                                               FieldStep);
@@ -373,6 +548,7 @@ namespace GemeoDigital
             }
             for (int i = 0; i < f.Length; i++)
             {
+                if (i > 0 && i % 32768 == 0) yield return null;
                 if (wSum[i] <= 0.001f) continue;
                 float target = hSum[i] / wSum[i];
                 float blend = Mathf.Clamp01(wSum[i]);
@@ -386,28 +562,18 @@ namespace GemeoDigital
             return Mathf.Sqrt(dx * dx + dz * dz);
         }
 
-        /// <summary>Altura do chão: o campo único, interpolado nos
-        /// mesmos triângulos da malha do terreno (diagonal p00-p11).
-        /// Antes do campo existir, cai no SRTM cru.</summary>
+        /// <summary>Altura do chão em qualquer ponto do Vale:
+        /// campo da cidade carregada > perfil da rodovia com
+        /// talude > relevo regional (ver o resumo da classe).</summary>
         public static float Sample(float x, float z)
         {
-            if (_field == null) return RawSample(x, z);
-            int n = _fn;
-            float fx = Mathf.Clamp((x - _center.x + FieldExt) / FieldStep,
-                                   0f, n - 1.001f);
-            float fz = Mathf.Clamp((z - _center.z + FieldExt) / FieldStep,
-                                   0f, n - 1.001f);
-            int ix = (int)fx, iz = (int)fz;
-            float tx = fx - ix, tz = fz - iz;
-            float h00 = _field[iz * n + ix];
-            float h10 = _field[iz * n + ix + 1];
-            float h01 = _field[(iz + 1) * n + ix];
-            float h11 = _field[(iz + 1) * n + ix + 1];
-            // Triângulos da malha: (p00,p01,p11) se tz>=tx, senão
-            // (p00,p11,p10) — idêntico ao desenho.
-            if (tz >= tx)
-                return h00 + (h01 - h00) * tz + (h11 - h01) * tx;
-            return h00 + (h10 - h00) * tx + (h11 - h10) * tz;
+            float dist;
+            CityField field = NearestField(x, z, out dist);
+            if (field != null && dist <= FieldExt)
+                return FieldSampleAt(field, x, z);
+            if (ValeWorld.HasData)
+                return ValeWorld.SampleOutsideCities(x, z);
+            return RawSample(x, z);
         }
 
         public static float Sample(Vector3 p) { return Sample(p.x, p.z); }

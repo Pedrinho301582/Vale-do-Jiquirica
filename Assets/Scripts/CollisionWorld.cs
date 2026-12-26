@@ -39,6 +39,7 @@ namespace GemeoDigital
         {
             public float Ax, Az, Bx, Bz;
             public float BaseY, TopY;
+            public int Owner; // cidade dona (streaming da viagem)
         }
 
         private const float CellSize = 16f;
@@ -56,6 +57,7 @@ namespace GemeoDigital
         private struct Poly
         {
             public int WallStart, WallCount;
+            public int Owner;
             public float BaseY, TopY, MinX, MaxX, MinZ, MaxZ;
             public Vector2[] Points;
         }
@@ -64,11 +66,78 @@ namespace GemeoDigital
 
         public static int WallCount { get { return Walls.Count; } }
 
+        /// <summary>Cidade dona das próximas paredes registradas
+        /// (índice no CityCatalog). Na viagem entre cidades duas
+        /// cidades vizinhas coexistem: descarregar uma remove só
+        /// as paredes dela (ClearCity), sem apagar a outra.</summary>
+        public static int CurrentOwner;
+
+        /// <summary>Cidade ainda construindo no streaming
+        /// fatiado (25/12/2026): as paredes dela ja estao
+        /// registradas, mas nao colidem ate a cidade aparecer —
+        /// nada de parede invisivel na chegada. -1 = nenhuma.</summary>
+        public static int InactiveOwner = -1;
+
         public static void Clear()
         {
             Walls.Clear();
             Grid.Clear();
             Polys.Clear();
+        }
+
+        /// <summary>Remove só as paredes/polígonos de uma cidade
+        /// que saiu do streaming, remapeando os índices.</summary>
+        public static void ClearCity(int owner)
+        {
+            var remap = new int[Walls.Count];
+            var keptWalls = new List<Wall>(Walls.Count);
+            for (int i = 0; i < Walls.Count; i++)
+            {
+                if (Walls[i].Owner == owner) { remap[i] = -1; continue; }
+                remap[i] = keptWalls.Count;
+                keptWalls.Add(Walls[i]);
+            }
+            var keptPolys = new List<Poly>(Polys.Count);
+            foreach (Poly poly in Polys)
+            {
+                if (poly.Owner == owner) continue;
+                Poly kept = poly;
+                kept.WallStart = remap[poly.WallStart];
+                keptPolys.Add(kept);
+            }
+            Walls.Clear();
+            Walls.AddRange(keptWalls);
+            Polys.Clear();
+            Polys.AddRange(keptPolys);
+            Grid.Clear();
+            for (int i = 0; i < Walls.Count; i++)
+                RegisterInGrid(i, Walls[i]);
+        }
+
+        private static void RegisterInGrid(int index, Wall wall)
+        {
+            // Registra nas células que a caixa da parede (com folga
+            // de 2 m, maior que qualquer raio de consulta) encosta.
+            float minX = Mathf.Min(wall.Ax, wall.Bx) - 2f;
+            float maxX = Mathf.Max(wall.Ax, wall.Bx) + 2f;
+            float minZ = Mathf.Min(wall.Az, wall.Bz) - 2f;
+            float maxZ = Mathf.Max(wall.Az, wall.Bz) + 2f;
+            int cx0 = Mathf.FloorToInt(minX / CellSize);
+            int cx1 = Mathf.FloorToInt(maxX / CellSize);
+            int cz0 = Mathf.FloorToInt(minZ / CellSize);
+            int cz1 = Mathf.FloorToInt(maxZ / CellSize);
+            for (int cx = cx0; cx <= cx1; cx++)
+                for (int cz = cz0; cz <= cz1; cz++)
+                {
+                    long key = Key(cx, cz);
+                    List<int> cell;
+                    if (!Grid.TryGetValue(key, out cell))
+                    {
+                        cell = new List<int>(16);
+                        Grid[key] = cell;
+                    }
+                    cell.Add(index);
+                }
         }
 
         private static long Key(int cx, int cz)
@@ -87,35 +156,13 @@ namespace GemeoDigital
             var wall = new Wall
             {
                 Ax = a.x, Az = a.z, Bx = b.x, Bz = b.z,
-                BaseY = baseY, TopY = topY,
+                BaseY = baseY, TopY = topY, Owner = CurrentOwner,
             };
             int index = Walls.Count;
             Walls.Add(wall);
             if (_seen.Length < Walls.Count)
                 System.Array.Resize(ref _seen, Walls.Count * 2);
-
-            // Registra nas células que a caixa da parede (com folga
-            // de 2 m, maior que qualquer raio de consulta) encosta.
-            float minX = Mathf.Min(a.x, b.x) - 2f;
-            float maxX = Mathf.Max(a.x, b.x) + 2f;
-            float minZ = Mathf.Min(a.z, b.z) - 2f;
-            float maxZ = Mathf.Max(a.z, b.z) + 2f;
-            int cx0 = Mathf.FloorToInt(minX / CellSize);
-            int cx1 = Mathf.FloorToInt(maxX / CellSize);
-            int cz0 = Mathf.FloorToInt(minZ / CellSize);
-            int cz1 = Mathf.FloorToInt(maxZ / CellSize);
-            for (int cx = cx0; cx <= cx1; cx++)
-                for (int cz = cz0; cz <= cz1; cz++)
-                {
-                    long key = Key(cx, cz);
-                    List<int> cell;
-                    if (!Grid.TryGetValue(key, out cell))
-                    {
-                        cell = new List<int>(16);
-                        Grid[key] = cell;
-                    }
-                    cell.Add(index);
-                }
+            RegisterInGrid(index, wall);
         }
 
         /// <summary>Alias com nome óbvio para quem for costurar.</summary>
@@ -140,6 +187,7 @@ namespace GemeoDigital
             var poly = new Poly
             {
                 WallStart = Walls.Count, WallCount = n,
+                Owner = CurrentOwner,
                 BaseY = baseY, TopY = topY,
                 MinX = float.MaxValue, MaxX = float.MinValue,
                 MinZ = float.MaxValue, MaxZ = float.MinValue,
@@ -199,12 +247,29 @@ namespace GemeoDigital
         /// das paredes próximas. prev é a posição antes do passo:
         /// serve para não atravessar parede fina num frame rápido
         /// (se o passo cruzou a parede, volta para o lado de onde
-        /// veio). feetY/headY filtram por altura: voando acima do
-        /// telhado não colide; muro baixo não barra quem está no
+        /// veio). feetY/headY filtram por altura do corpo.
         /// ônibus... (o ônibus usa feetY = chão dele).
         /// Devolve true se encostou em algo; push = deslocamento
         /// total aplicado (para frear o ônibus no impacto).
         /// </summary>
+        /// <summary>Ponto dentro da planta de algum predio
+        /// registrado? (colocacao dos modelos do pacote da cidade:
+        /// arvore/banco nao nasce dentro de casa.)</summary>
+        public static bool IsInsideBuilding(float x, float z, float y)
+        {
+            for (int i = 0; i < Polys.Count; i++)
+            {
+                Poly poly = Polys[i];
+                if (poly.TopY < y + 0.35f || poly.BaseY > y + 2f)
+                    continue;
+                if (x < poly.MinX || x > poly.MaxX ||
+                    z < poly.MinZ || z > poly.MaxZ)
+                    continue;
+                if (PointInPolygon(x, z, poly.Points)) return true;
+            }
+            return false;
+        }
+
         public static bool ResolveCircle(ref Vector3 pos, Vector3 prev,
                                          float radius, float feetY,
                                          float headY, out Vector3 push)
@@ -219,6 +284,7 @@ namespace GemeoDigital
             for (int i = 0; i < Polys.Count; i++)
             {
                 Poly poly = Polys[i];
+                if (poly.Owner == InactiveOwner) continue;
                 if (poly.TopY < feetY + 0.35f || poly.BaseY > headY)
                     continue;
                 if (prev.x < poly.MinX || prev.x > poly.MaxX ||
@@ -247,6 +313,7 @@ namespace GemeoDigital
                         { skip = true; break; }
                     if (skip) continue;
                     Wall w = Walls[wallIndex];
+                    if (w.Owner == InactiveOwner) continue;
                     if (w.TopY < feetY + 0.35f || w.BaseY > headY)
                         continue;
 

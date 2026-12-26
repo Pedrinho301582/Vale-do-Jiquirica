@@ -3,13 +3,11 @@ using UnityEngine;
 namespace GemeoDigital
 {
     /// <summary>
-    /// Botão de acenar (v0.6): o João perguntou "Como é que eu
-    /// aceno?" jogando — agora acena. Um braço com mão aparece no
-    /// canto da tela e acena de verdade (sobe e balança). Se o
-    /// carro com câmera 360° estiver por perto, o aceno "vale":
-    /// aparece o aviso de que ele passou filmando e o João
-    /// apareceu — o sonho dele de aparecer no mapa, dentro do jogo.
-    /// Tecla E ou botão "Acenar" do HUD.
+    /// Acenar (v0.6): o João perguntou "Como é que eu
+    /// aceno?" jogando — agora acena para a rua (pedestres, ônibus
+    /// e quem estiver passando). Um braço com mão aparece no canto
+    /// da tela e acena de verdade (sobe e balança).
+    /// Tecla F4 (sem botões na tela, ordem do João em 24/12/2026).
     /// </summary>
     public class WaveHand : MonoBehaviour
     {
@@ -35,7 +33,7 @@ namespace GemeoDigital
             if (Instance == this) Instance = null;
         }
 
-        /// <summary>Acena (botão do HUD / tecla E).</summary>
+        /// <summary>Acena (tecla F4).</summary>
         public static void Wave()
         {
             if (Instance != null) Instance.StartWave();
@@ -45,28 +43,23 @@ namespace GemeoDigital
         {
             EnsureArm();
             _waveStart = Time.time;
-            Bootstrap boot = Bootstrap.Instance;
-            if (boot != null && boot.StreetViewCarNearby)
-                LastWaveText = "Voce acenou e o carro 360 passou filmando! " +
-                               "Voce apareceu no mapa!";
-            else
-                LastWaveText = "Voce acenou!";
+            LastWaveText = "Você acenou!";
             LastWaveTime = Time.time;
         }
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.E) && !DriveSystem.IsDriving)
+            if (Input.GetKeyDown(KeyCode.F4) && !DriveSystem.IsDriving)
                 StartWave();
             if (_armRoot == null) return;
 
             float t = (Time.time - _waveStart) / WaveDuration;
             if (t < 0f || t > 1f)
             {
-                _armRoot.SetActive(false);
+                if (_armRoot.activeSelf) _armRoot.SetActive(false);
                 return;
             }
-            _armRoot.SetActive(true);
+            if (!_armRoot.activeSelf) _armRoot.SetActive(true);
             // Sobe rápido, acena balançando, desce no fim.
             float raise = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t * 4f)) *
                           Mathf.SmoothStep(1f, 0f, Mathf.Clamp01((t - 0.82f) / 0.18f));

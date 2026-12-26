@@ -1,0 +1,86 @@
+# Importador para quem so tem celular: suba o zip BASE do projeto
+# (ValeSimulador-V1.0.1-base-github.zip) na raiz do repositorio e
+# rode em Actions > "0 - Importar zip do projeto" > Run workflow.
+# Ele descompacta o zip, SINCRONIZA o projeto na raiz do repo
+# (apaga Assets/Packages/ProjectSettings antigos antes de copiar,
+# para nenhum arquivo do codigo velho ficar para tras) e apaga o zip.
+#
+# Os zips dos pacotes das cidades NAO vao para a raiz do repo:
+# eles sao hospedados fora (release/host) e o jogo baixa na
+# primeira abertura (InstaladorPacotes.cs). Se houver mais de um
+# .zip na raiz, o workflow para e avisa, em vez de importar o
+# arquivo errado.
+#
+# Limitacao do GitHub: o token automatico do Actions NAO pode criar
+# arquivos em .github/workflows. Por isso os outros workflows sao
+# copiados para nuvem/workflows/ e voce cria cada um pela web
+# (copiar o conteudo e colar em .github/workflows/<nome>.yml).
+# Para atualizar ESTE importador, edite
+# .github/workflows/importar-zip.yml pela web e cole este conteudo.
+name: 0 - Importar zip do projeto
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  importar:
+    name: Descompactar o projeto na raiz do repo
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o repositorio
+        uses: actions/checkout@v4
+
+      - name: Descompactar e sincronizar
+        run: |
+          set -e
+          QTD=$(ls -1 *.zip 2>/dev/null | wc -l || true)
+          if [ "$QTD" -eq 0 ]; then
+            echo "Nenhum .zip na raiz do repositorio. Suba o zip base do projeto e rode de novo."
+            exit 1
+          fi
+          if [ "$QTD" -gt 1 ]; then
+            echo "Ha mais de um .zip na raiz:"
+            ls -1 *.zip
+            echo "Deixe so o zip base (ValeSimulador-V1.0.1-base-github.zip). Os pacotes das cidades nao vao para a raiz do repo."
+            exit 1
+          fi
+          ZIP=$(ls -1 *.zip | head -n 1)
+          echo "Importando: $ZIP"
+          mkdir -p /tmp/importacao
+          unzip -q -o "$ZIP" -d /tmp/importacao
+          RAIZ=/tmp/importacao
+          if [ ! -d "$RAIZ/Assets" ]; then
+            for d in /tmp/importacao/*/; do
+              if [ -d "${d}Assets" ]; then RAIZ="${d%/}"; break; fi
+            done
+          fi
+          if [ ! -d "$RAIZ/Assets" ]; then
+            echo "Nao achei a pasta Assets dentro do zip. Confira o arquivo."
+            exit 1
+          fi
+          if [ -d "$RAIZ/.github/workflows" ]; then
+            mkdir -p nuvem/workflows
+            cp -f "$RAIZ"/.github/workflows/*.yml nuvem/workflows/ || true
+            rm -rf "$RAIZ/.github"
+          fi
+          rm -rf Assets Packages ProjectSettings Library Temp
+          cp -a "$RAIZ"/. .
+          rm -f "$ZIP"
+          ls -la
+          echo "Scripts do projeto:"
+          ls Assets/Scripts
+
+      - name: Salvar no repositorio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nada novo para salvar."
+          else
+            git commit -m "Importa projeto Unity do Vale Simulador (zip base V1.0.1)"
+            git push
+          fi

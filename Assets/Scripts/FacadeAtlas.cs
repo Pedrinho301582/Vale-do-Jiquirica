@@ -31,7 +31,7 @@ namespace GemeoDigital
     /// muros) e a sujeira/barrado viram sombra daquela cor.
     ///
     /// Desenho 100% procedural próprio (estilo genérico do interior
-    /// baiano): nenhuma imagem do Google Street View, nenhum asset
+    /// baiano): nenhuma imagem de rua de terceiros, nenhum asset
     /// de outro jogo. Nomes das placas são genéricos inventados.
     /// </summary>
     public static class FacadeAtlas

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -14,8 +15,13 @@ namespace GemeoDigital
     /// sombras de verdade seguindo a hora real da Bahia e
     /// acompanhando o jogador, ambiente trilight, ReflectionProbe,
     /// névoa de horizonte, chão base da região, HUD, tráfego e
-    /// carrega a cidade atual (só uma por vez, para rodar bem no
-    /// celular) junto com o relevo SRTM dela.
+    /// carrega o Vale inteiro para viajar de verdade: estradas de
+    /// ligação reais entre as cinco cidades (EstradasSystem),
+    /// terreno regional e as cidades detalhadas por streaming —
+    /// a vizinha carrega ao aproximar e a distante descarrega,
+    /// mantendo posição e continuidade do jogador/ônibus. Sem
+    /// atalho de viagem: para chegar a outra cidade, viaja-se
+    /// pela estrada, como na vida real (ordem do João).
     ///
     /// v0.7: padrão é qualidade MÁXIMA (Alta) — resolução cheia do
     /// aparelho, sombras 4096 a 340 m, MSAA 4x, HDR, névoa longe.
@@ -56,20 +62,56 @@ namespace GemeoDigital
         public PlayerController Player { get; private set; }
         public int CurrentCityIndex { get; private set; }
         public bool IsLoading { get; private set; }
+        /// <summary>Cidade detalhada entrando pelo streaming da
+        /// viagem (nome p/ HUD) e progresso 0..1 da construcao
+        /// fatiada; vazio/0 quando nenhuma esta carregando.</summary>
+        public string StreamingCityName { get; private set; }
+        public float StreamingProgress { get; private set; }
+        public bool IsStreamingCity
+        { get { return !string.IsNullOrEmpty(StreamingCityName); } }
         public string BahiaTimeText { get; private set; }
         public string NearestPoiText { get; private set; }
         public string InfoLine { get; private set; }
-        public bool StreetViewCarNearby { get; private set; }
         public bool SchoolBusNearby { get; private set; }
-        // Dados da cidade atual expostos para o celular do jogo
-        // (app Mapa/Mensagens) e para o tráfego.
+        // Dados da cidade carregada mais perto, expostos para o
+        // celular do jogo (app Mapa/Mensagens) e para o tráfego.
+        // Na estrada longe de cidade carregada, vem null.
         public List<RoadPath> CurrentRoads
         {
-            get { return _currentCity != null ? _currentCity.DrivableRoads : null; }
+            get
+            {
+                CityBuildResult city = NearestLoadedCity();
+                return city != null ? city.DrivableRoads : null;
+            }
         }
         public List<PoiInfo> CurrentPois
         {
-            get { return _currentCity != null ? _currentCity.Pois : null; }
+            get
+            {
+                CityBuildResult city = NearestLoadedCity();
+                return city != null ? city.Pois : null;
+            }
+        }
+        /// <summary>Onde o jogador está, para HUD/celular: nome da
+        /// cidade no perímetro urbano, código da rodovia na estrada.</summary>
+        public string LocationTitle { get; private set; }
+        /// <summary>Dentro do perímetro urbano da cidade mais perto.</summary>
+        public bool InCityArea { get; private set; }
+        public bool IsCityLoaded(int index)
+        {
+            return _cities.ContainsKey(index);
+        }
+        public int LoadedCityCount { get { return _cities.Count; } }
+        /// <summary>Posição que o mundo acompanha: o ônibus
+        /// dirigindo, senão o jogador a pé.</summary>
+        public Vector3 FocusPosition
+        {
+            get
+            {
+                if (DriveSystem.IsDriving) return DriveSystem.BusPosition;
+                return Player != null ? Player.transform.position
+                                      : Vector3.zero;
+            }
         }
         public Vector3 CityCenter { get; private set; }
         public TrafficSystem Traffic { get { return _traffic; } }
@@ -100,10 +142,35 @@ namespace GemeoDigital
         }
 
         private TrafficSystem _traffic;
-        private CityBuildResult _currentCity;
+        private EstradasSystem _estradas;
+        private VidaMargens _margens;
+        // Cidades detalhadas carregadas (streaming da viagem)
+        private readonly Dictionary<int, CityBuildResult> _cities =
+            new Dictionary<int, CityBuildResult>();
+        private readonly HashSet<int> _loadingCities =
+            new HashSet<int>();
+        // Uma cidade construindo por vez (25/12/2026): duas
+        // construcoes no mesmo frame eram o engasgo da viagem.
+        private bool _cityBuildBusy;
+
+        /// <summary>Resultado do parse do JSON da cidade feito
+        /// numa thread de fundo (25/12/2026): Done volatile
+        /// publica Data/Error para a thread do jogo.</summary>
+        private class CityParseBox
+        {
+            public OsmCityData Data;
+            public Exception Error;
+            public volatile bool Done;
+        }
+        private bool _worldReady;
+        private float _streamTimer;
+        private int _trafficCity = -1;
+        private int _lifeCity = -1;
+        private int _christmasCity = -1;
         private Light _sun;
         private Camera _camera;
         private Material _skyboxMaterial;
+        private Material _skyPanoMaterial; // céu do pacote da cidade
         private bool _skyIsGradient; // céu próprio (Resources) vs Procedural
         private ReflectionProbe _probe;
         private float _poiTimer;
@@ -116,7 +183,17 @@ namespace GemeoDigital
         private Vector3 _probePos;
         private float _probeWet; // umidade quando o probe rendeu
         private float _probeTimer;
-        private bool _cityLoadedOnce;
+        // Performance Android (25/12/2026): sol/ceu/clima mudam
+        // devagar (relogio real) e nuvem e billboard longe; rodar
+        // a 4 Hz / 20 Hz com dt acumulado e invisivel e tira do
+        // frame a busca de fuso, dezenas de SetVector/SetGlobal e
+        // 84 LookRotation. Qualidade Alta intacta.
+        private float _sunTimer;
+        private float _sunDt;
+        private float _cloudTimer;
+        private float _cloudDt;
+        private static TimeZoneInfo _bahiaTz;
+        private static bool _bahiaTzTried;
 
         // Clima (v0.8): 0 limpo .. 1 fechado/chuva forte
         private float _cloudiness;
@@ -154,6 +231,10 @@ namespace GemeoDigital
             WeatherText = "céu limpo";
             NearestPoiText = "";
             InfoLine = "";
+            StreamingCityName = "";
+            StreamingProgress = 0f;
+            LocationTitle = "Mutuípe";
+            InCityArea = true;
             CityCenter = GeoMath.ToLocal(CityCatalog.Cities[0].Lat,
                                          CityCatalog.Cities[0].Lon, 0f);
             _nativeWidth = Screen.width;
@@ -171,7 +252,12 @@ namespace GemeoDigital
             CreateClouds();
             CreateRain();
             CreateReflectionProbe();
-            CreateBaseGround();
+            // Terreno regional + rodovias de ligação (streaming) e
+            // som ambiente do Vale; os dados entram no LoadWorld.
+            _estradas = gameObject.AddComponent<EstradasSystem>();
+            // Pontos intermunicipais + gente nas margens (25/12)
+            _margens = gameObject.AddComponent<VidaMargens>();
+            gameObject.AddComponent<AudioVale>();
 
             var trafficGo = new GameObject("Trafego");
             trafficGo.transform.SetParent(transform, false);
@@ -180,7 +266,7 @@ namespace GemeoDigital
             gameObject.AddComponent<Hud>();
             gameObject.AddComponent<PhoneHud>(); // celular dentro do jogo
             gameObject.AddComponent<DriveSystem>(); // dirigir o ônibus (v0.6)
-            gameObject.AddComponent<WaveHand>();    // botão de acenar (v0.6)
+            gameObject.AddComponent<WaveHand>();    // acenar, tecla F4 (v0.6)
             gameObject.AddComponent<CityLife>();    // semáforos e pedestres (v0.6)
             ApplyQuality(false);
         }
@@ -193,7 +279,7 @@ namespace GemeoDigital
             _weatherOverride = Mathf.Clamp(mode, -1, 2);
         }
 
-        /// <summary>Alterna Leve -> Normal -> Alta (botão no HUD),
+        /// <summary>Alterna Leve -> Normal -> Alta (Ajustes do celular, F2),
         /// salva a escolha e recarrega a cidade com as novas contagens
         /// de casas/árvores/capim/carros.</summary>
         public void CycleQuality()
@@ -210,7 +296,7 @@ namespace GemeoDigital
             ApplyQuality(true);
         }
 
-        /// <summary>Compatibilidade com o botão antigo Leve/Normal.</summary>
+        /// <summary>Compatibilidade com a alternância antiga Leve/Normal.</summary>
         public void SetQuality(bool light)
         {
             SetQuality(light ? QualityLevel.Leve : QualityLevel.Normal);
@@ -254,6 +340,12 @@ namespace GemeoDigital
             QualitySettings.vSyncCount = 0;
             QualitySettings.softParticles = false;
             QualitySettings.streamingMipmapsActive = false;
+            // Upload de textura/mesh do streaming sem alocar buffer
+            // novo a cada bloco de cidade/estrada que entra.
+            QualitySettings.asyncUploadPersistentBuffer = true;
+            // Chuva nao colide com nada: orcamento de raycast de
+            // particula baixo nao muda um pixel.
+            QualitySettings.particleRaycastBudget = 64;
 
             if (_camera != null)
             {
@@ -304,13 +396,38 @@ namespace GemeoDigital
                 }
             }
 
-            if (reloadCity && _cityLoadedOnce && !IsLoading)
-                GoToCity(CurrentCityIndex, true);
+            if (reloadCity && _worldReady && !IsLoading)
+                StartCoroutine(ReloadWorldInPlace());
         }
 
         private void Start()
         {
-            GoToCity(0); // começa em Mutuípe, terra do João
+            // Base + pacotes (25/12/2026): na primeira abertura o
+            // detalhe real das 5 cidades baixa e instala (tela
+            // moderna sem botões, retomável) e o mundo só abre com
+            // os 2 GB conferidos. Depois, começa em Mutuípe, terra
+            // do João, com o Vale inteiro pronto para viajar pelas
+            // estradas.
+            StartCoroutine(AbrirJogo());
+        }
+
+        private IEnumerator AbrirJogo()
+        {
+            IsLoading = true;
+            if (Player != null) Player.enabled = false;
+            PhoneHud celular = GetComponent<PhoneHud>();
+            if (celular != null) celular.enabled = false;
+            InstaladorPacotes instalador =
+                gameObject.AddComponent<InstaladorPacotes>();
+            yield return instalador.GarantirInstalado();
+            // Detalhe compartilhado recém-instalado entra nos
+            // materiais e nos ambientes já criados.
+            MaterialFactory.RefreshBaseTextures();
+            AudioVale audio = GetComponent<AudioVale>();
+            if (audio != null) audio.CarregarBaseDetalhe();
+            if (celular != null) celular.enabled = true;
+            if (Player != null) Player.enabled = true;
+            yield return LoadWorldRoutine();
         }
 
         // ---------------- construção do mundo ----------------
@@ -333,6 +450,9 @@ namespace GemeoDigital
             _camera.backgroundColor = Srgb(0.62f, 0.78f, 0.94f);
             _camera.clearFlags = CameraClearFlags.Skybox;
             _camera.allowMSAA = true;
+            // Mundo procedural sem occlusion baking: consultar
+            // oclusao assada inexistente so custa CPU por frame.
+            _camera.useOcclusionCulling = false;
             // Sem pós-processamento: nada de textura de profundidade.
             _camera.depthTextureMode =
                 DepthTextureMode.None;
@@ -342,7 +462,7 @@ namespace GemeoDigital
             Vector3 start = GeoMath.ToLocal(CityCatalog.Cities[0].Lat,
                                             CityCatalog.Cities[0].Lon,
                                             Player.EyeHeight);
-            Player.Teleport(start + new Vector3(0f, 0f, -60f), 0f);
+            Player.PlaceAt(start + new Vector3(0f, 0f, -60f), 0f);
         }
 
         private void CreateSunAndSky()
@@ -463,13 +583,16 @@ namespace GemeoDigital
             _probe.center = Vector3.zero;
             _probe.intensity = 1.15f;
             _probe.nearClipPlane = 1f;
-            _probe.farClipPlane = 9000f;
+            // Reflexo e da rua em volta (probe de 1400 m): renderizar
+            // 6 faces ate 9 km desenhava a cidade vizinha inteira
+            // para um reflexo borrado. 3,2 km mantem morro/ceu.
+            _probe.farClipPlane = 3200f;
         }
 
         private void RefreshProbe()
         {
             if (_probe == null || Player == null) return;
-            Vector3 pos = Player.transform.position;
+            Vector3 pos = FocusPosition;
             _probe.transform.position = new Vector3(pos.x, pos.y + 25f, pos.z);
             _probePos = _probe.transform.position;
             _probeWet = _wetAmount;
@@ -617,7 +740,7 @@ namespace GemeoDigital
             main.loop = true;
             // 22/12: vida 1,15 s a 22 m/s = caia 25,3 m e morria
             // a ~2,4 m do chao (na altura da cabeca). 1,5 s chega
-            // ao chao mesmo com a camera externa do onibus.
+            // ao chao em volta do jogador.
             main.startLifetime = 1.5f;
             main.startSpeed = 0f;
             main.startSize = 0.035f;
@@ -651,12 +774,11 @@ namespace GemeoDigital
             _rain.Play();
         }
 
-        private void UpdateClouds()
+        private void UpdateClouds(float dt)
         {
             if (Player == null || _camera == null) return;
-            Vector3 playerPos = Player.transform.position;
+            Vector3 playerPos = FocusPosition;
             Vector3 camPos = _camera.transform.position;
-            float dt = Time.deltaTime;
             for (int i = 0; i < _clouds.Count; i++)
             {
                 Transform cloud = _clouds[i];
@@ -679,43 +801,42 @@ namespace GemeoDigital
             }
         }
 
-        private void CreateBaseGround()
+        // ---------------- mundo: estradas + cidades por streaming ----
+        //
+        // Viagem de verdade (25/12/2026): o Vale inteiro existe —
+        // terreno regional, rodovias de ligação reais e as cinco
+        // cidades detalhadas carregando ao aproximar (raio de
+        // carga) e descarregando longe (raio de descarga, com
+        // folga para não piscar na fronteira). Posição, direção,
+        // ônibus e relógio continuam; nada de atalho de viagem.
+
+        private float CityLoadRadius
         {
-            // Plano gigante da região (~52x52 km) sob o terreno da
-            // cidade atual; cor de pasto/mata para o horizonte fechar.
-            var builder = new MeshBuilder { UvScale = 0.02f };
-            Vector3 center = GeoMath.ToLocal(-13.17, -39.54, -0.45f);
-            const float half = 26000f;
-            builder.AddQuadUv(
-                center + new Vector3(-half, 0, -half),
-                center + new Vector3(half, 0, -half),
-                center + new Vector3(half, 0, half),
-                center + new Vector3(-half, 0, half),
-                new Color(0.62f, 0.78f, 0.50f), Vector3.up,
-                new Vector2(-half, -half) * 0.02f,
-                new Vector2(half, -half) * 0.02f,
-                new Vector2(half, half) * 0.02f,
-                new Vector2(-half, half) * 0.02f);
-            var ground = new GameObject("ChaoBase");
-            ground.transform.SetParent(transform, false);
-            builder.BuildInto(ground.transform, "Chao",
-                              MaterialFactory.TerrainGrass, false, true);
+            get
+            {
+                // Alta comeca a vizinha mais cedo (25/12/2026):
+                // a construcao fatiada ganha segundos de estrada
+                // p/ terminar antes da chegada, sem baixar detalhe.
+                return Quality == QualityLevel.Alta ? 5200f
+                    : Quality == QualityLevel.Normal ? 4400f : 4200f;
+            }
         }
 
-        // ---------------- cidades ----------------
+        private const float CityUnloadRadius = 6000f;
 
-        public void GoToCity(int index)
+        private CityBuildResult NearestLoadedCity()
         {
-            GoToCity(index, false);
-        }
-
-        private void GoToCity(int index, bool forceReload)
-        {
-            if (index < 0 || index >= CityCatalog.Cities.Length) return;
-            if (IsLoading && index == CurrentCityIndex && !forceReload) return;
-            CurrentCityIndex = index;
-            StopAllCoroutines();
-            StartCoroutine(LoadCityRoutine(index));
+            CityBuildResult best = null;
+            float bestDist = float.MaxValue;
+            Vector3 focus = FocusPosition;
+            foreach (KeyValuePair<int, CityBuildResult> pair in _cities)
+            {
+                Vector3 center = ValeWorld.CityCenter(pair.Key);
+                float dx = focus.x - center.x, dz = focus.z - center.z;
+                float d = dx * dx + dz * dz;
+                if (d < bestDist) { bestDist = d; best = pair.Value; }
+            }
+            return best;
         }
 
         private IEnumerator LoadJson(string relativePath,
@@ -737,9 +858,90 @@ namespace GemeoDigital
             }
         }
 
-        private IEnumerator LoadCityRoutine(int index)
+        /// <summary>Abre o mundo: relevo regional + estradas de
+        /// ligação + relevo das cinco cidades, depois Mutuípe
+        /// detalhada com o jogador nela.</summary>
+        private IEnumerator LoadWorldRoutine()
         {
             IsLoading = true;
+
+            string regionalJson = null;
+            yield return LoadJson("/RelevoRegional.json",
+                delegate (string text) { regionalJson = text; });
+            RelevoRegionalData regional = null;
+            if (regionalJson != null)
+            {
+                try
+                {
+                    regional = JsonUtility.FromJson<RelevoRegionalData>(
+                        regionalJson);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[GemeoDigital] Relevo regional " +
+                                     "inválido: " + e.Message);
+                }
+            }
+
+            string estradasJson = null;
+            yield return LoadJson("/EstradasVale.json",
+                delegate (string text) { estradasJson = text; });
+            EstradasData estradas = null;
+            if (estradasJson != null)
+            {
+                try
+                {
+                    estradas = JsonUtility.FromJson<EstradasData>(
+                        estradasJson);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[GemeoDigital] Estradas inválidas: " +
+                                     e.Message);
+                }
+            }
+
+            // Relevo das cinco cidades registrado desde a abertura:
+            // o perfil da rodovia encosta na altura real de cada uma
+            // mesmo antes de a cidade detalhada carregar.
+            for (int i = 0; i < CityCatalog.Cities.Length; i++)
+            {
+                CityInfo city = CityCatalog.Cities[i];
+                string elevJson = null;
+                yield return LoadJson("/Elevation/" + city.Slug + ".json",
+                    delegate (string text) { elevJson = text; });
+                if (elevJson == null) continue;
+                try
+                {
+                    TerrainHeight.RegisterElevation(
+                        JsonUtility.FromJson<ElevationData>(elevJson));
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[GemeoDigital] Relevo inválido de " +
+                                     city.Name + ": " + e.Message);
+                }
+            }
+
+            ValeWorld.Init(regional, estradas);
+            if (_estradas != null) _estradas.Init(this);
+            if (_margens != null) _margens.Init(this);
+
+            yield return LoadCityRoutine(0, true);
+            _worldReady = true;
+            IsLoading = false;
+            RefreshProbe();
+            _lastProbeHour = BahiaNow().Hour;
+        }
+
+        /// <summary>Carrega uma cidade detalhada sem mover o
+        /// jogador (só a abertura coloca o jogador em Mutuípe).</summary>
+        private IEnumerator LoadCityRoutine(int index, bool initialSpawn)
+        {
+            if (_cities.ContainsKey(index) ||
+                _loadingCities.Contains(index))
+                yield break;
+            _loadingCities.Add(index);
             CityInfo city = CityCatalog.Cities[index];
 
             string cityJson = null;
@@ -747,101 +949,324 @@ namespace GemeoDigital
                                   delegate (string text) { cityJson = text; });
             if (cityJson == null)
             {
-                IsLoading = false;
+                _loadingCities.Remove(index);
                 yield break;
             }
-            OsmCityData data = JsonUtility.FromJson<OsmCityData>(cityJson);
+            // Parse fora da thread principal (25/12/2026): o
+            // JsonUtility so roda na thread do jogo e o JSON da
+            // cidade vizinha caia inteiro num frame da viagem.
+            // O parser proprio e C# puro e roda em fundo; se algo
+            // vier fora do formato, cai para o JsonUtility.
+            var parseBox = new CityParseBox();
+            var parseThread = new Thread(delegate ()
+            {
+                try { parseBox.Data = CityJsonParser.Parse(cityJson); }
+                catch (Exception e) { parseBox.Error = e; }
+                parseBox.Done = true;
+            });
+            parseThread.IsBackground = true;
+            parseThread.Start();
+            while (!parseBox.Done) yield return null;
+            OsmCityData data = parseBox.Data;
+            if (data == null)
+            {
+                if (parseBox.Error != null)
+                    Debug.LogWarning("[GemeoDigital] Parser da cidade " +
+                        "falhou (" + parseBox.Error.Message +
+                        "); tentando JsonUtility.");
+                try
+                {
+                    data = JsonUtility.FromJson<OsmCityData>(cityJson);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogError("[GemeoDigital] JSON invalido da " +
+                                   "cidade " + city.Name + ": " +
+                                   e.Message);
+                }
+            }
             if (data == null)
             {
                 Debug.LogError("[GemeoDigital] JSON inválido da cidade " +
                                city.Name);
-                IsLoading = false;
+                _loadingCities.Remove(index);
                 yield break;
             }
 
-            // Relevo SRTM da cidade (se faltar, a cidade fica plana,
-            // mas o jogo continua — nunca quebra o Play)
-            string elevJson = null;
-            yield return LoadJson("/Elevation/" + city.Slug + ".json",
-                                  delegate (string text) { elevJson = text; });
-            ElevationData elevation = null;
-            if (elevJson != null)
+            // Pacote de detalhe da cidade (base + pacotes): carrega
+            // antes de construir, p/ a cidade ja nascer com as
+            // texturas/ambiente/radio dela. Sem pacote, base segue.
+            yield return PacotesCidade.Load(city.Slug);
+
+            Vector3 center = ValeWorld.CityCenter(index);
+            // Fila unica: espera a cidade anterior terminar de
+            // construir antes de comecar esta (sem duas obras no
+            // mesmo frame disputando a CPU do Moto G60).
+            while (_cityBuildBusy) yield return null;
+            _cityBuildBusy = true;
+            StreamingCityName = city.Name;
+            StreamingProgress = 0f;
+            CollisionWorld.ClearCity(index);
+            CollisionWorld.InactiveOwner = index;
+            CityBuildResult result = null;
+            IEnumerator buildSteps = CityBuilder.BuildSteps(data,
+                transform, Quality, index,
+                delegate (CityBuildResult r) { result = r; },
+                delegate (float f) { StreamingProgress = f; });
+            // Orcamento por frame: pelo menos um passo, depois
+            // so continua enquanto couber em ~6 ms; o resto do
+            // frame fica p/ dirigir/olhar sem engasgar. Na
+            // abertura (initialSpawn) o orcamento e maior p/ nao
+            // atrasar a entrada no jogo.
+            float budget = initialSpawn ? 0.050f : 0.006f;
+            bool building = true;
+            while (building)
             {
-                try { elevation = JsonUtility.FromJson<ElevationData>(elevJson); }
-                catch (Exception e)
+                float frameStart = Time.realtimeSinceStartup;
+                do
                 {
-                    Debug.LogWarning("[GemeoDigital] Relevo inválido de " +
-                                     city.Name + ": " + e.Message);
+                    building = buildSteps.MoveNext();
                 }
+                while (building &&
+                       Time.realtimeSinceStartup - frameStart < budget);
+                if (building) yield return null;
             }
-            TerrainHeight.Set(elevation);
-
-            Vector3 center = GeoMath.ToLocal(city.Lat, city.Lon, 0f);
-            CityCenter = center;
-            if (Player != null)
+            _cityBuildBusy = false;
+            StreamingCityName = "";
+            StreamingProgress = 0f;
+            if (result == null)
             {
-                Vector3 spawn = center + new Vector3(0f, 0f, -70f);
-                float groundY = TerrainHeight.Sample(spawn.x, spawn.z);
-                float y = Player.Flying
-                    ? groundY + 120f
-                    : groundY + Player.EyeHeight;
-                Player.Teleport(new Vector3(spawn.x, y, spawn.z), 0f);
+                CollisionWorld.InactiveOwner = -1;
+                _loadingCities.Remove(index);
+                yield break;
             }
-
-            if (_currentCity != null && _currentCity.Root != null)
-                Destroy(_currentCity.Root);
-            _traffic.StopTraffic();
-            if (DriveSystem.Instance != null)
-                DriveSystem.Instance.OnCityChanged();
-            CityLife life = GetComponent<CityLife>();
-            if (life != null) life.StopLife();
-
-            // Colisão (v0.7): registra o footprint exato de todos os
-            // prédios reais do OSM antes de construir a cidade.
-            // Casas geradas/POIs/muros entram pela mesma API
-            // (CollisionWorld.AddBox/AddWall) do lado do CityBuilder.
-            RegisterBuildingCollision(data);
-            _currentCity = CityBuilder.Build(data, transform, Quality);
-            _cityLoadedOnce = true;
+            _cities[index] = result;
+            if (result.Root != null) result.Root.SetActive(true);
+            // Footprints reais do OSM viram colisão depois do campo
+            // de altura existir (base assentada no relevo certo),
+            // fatiados por frame com a colisao da cidade ainda
+            // inativa: parede so vale quando o registro inteiro
+            // termina, nunca pela metade no caminho do jogador.
+            CollisionWorld.CurrentOwner = index;
+            IEnumerator collisionSteps =
+                RegisterBuildingCollisionSteps(data);
+            while (collisionSteps.MoveNext()) yield return null;
+            CollisionWorld.InactiveOwner = -1;
+            // Modelos do pacote da cidade (árvores/mobiliário OBJ)
+            // entram depois da colisão: assentados no relevo e fora
+            // da planta dos prédios.
+            if (PacotesCidade.LoadedSlug == city.Slug)
+                PacotesCidade.PlaceModels(center);
+            _loadingCities.Remove(index);
+            // A construção apontou as listas estáticas para a cidade
+            // nova; se o tráfego urbano é de outra cidade, devolve
+            // as listas dela (desvio de estacionado/pedestre).
+            CityBuildResult trafficResult;
+            if (_trafficCity >= 0 && _trafficCity != index &&
+                _cities.TryGetValue(_trafficCity, out trafficResult))
+            {
+                CityBuilder.ParkedCars = trafficResult.ParkedCars;
+                CityBuilder.SidewalkObstacles =
+                    trafficResult.SidewalkObstacles;
+            }
             Debug.Log(string.Format(
                 "[GemeoDigital] {0} ({1}): {2} ruas, {3} construções reais, " +
                 "{4} casas geradas, {5} águas, {6} lugares nomeados, " +
                 "{7} carros estacionados, {8} árvores, {9} postes, " +
-                "{10} tufos de capim. Relevo: {11}.",
-                city.Name, QualityName, _currentCity.RoadCount,
-                _currentCity.BuildingCount, _currentCity.GeneratedHouseCount,
-                _currentCity.WaterCount, _currentCity.Pois.Count,
-                _currentCity.ParkedCarCount, _currentCity.TreeCount,
-                _currentCity.PoleCount, _currentCity.GrassTuftCount,
-                TerrainHeight.HasData ? "SRTM" : "plano (sem dados)"));
+                "{10} tufos de capim. Altitude no mundo: {11:0} m.",
+                city.Name, QualityName, result.RoadCount,
+                result.BuildingCount, result.GeneratedHouseCount,
+                result.WaterCount, result.Pois.Count,
+                result.ParkedCarCount, result.TreeCount,
+                result.PoleCount, result.GrassTuftCount,
+                TerrainHeight.BaseOffset(city.Slug)));
 
+            if (initialSpawn && Player != null)
+            {
+                Vector3 spawn = center + new Vector3(0f, 0f, -70f);
+                float groundY = TerrainHeight.Sample(spawn.x, spawn.z);
+                Player.PlaceAt(new Vector3(spawn.x,
+                                           groundY + Player.EyeHeight,
+                                           spawn.z), 0f);
+                CurrentCityIndex = index;
+                CityCenter = center;
+            }
+            UpdateStreamingCities(true);
+        }
+
+        private void UnloadCity(int index)
+        {
+            CityBuildResult result;
+            if (!_cities.TryGetValue(index, out result)) return;
+            _cities.Remove(index);
+            if (result.Root != null)
+            {
+                // Desliga ja (some da tela e do desenho) e destroi
+                // os filhos em lotes por frame: Destroy da cidade
+                // inteira num frame so tambem engasgava a viagem.
+                result.Root.SetActive(false);
+                StartCoroutine(DestroyCitySliced(result.Root));
+            }
+            CollisionWorld.ClearCity(index);
+            TerrainHeight.RemoveField(CityCatalog.Cities[index].Slug);
+            if (_trafficCity == index)
+            {
+                _traffic.StopTraffic();
+                _trafficCity = -1;
+            }
+            if (_lifeCity == index)
+            {
+                CityLife life = GetComponent<CityLife>();
+                if (life != null) life.StopLife();
+                _lifeCity = -1;
+            }
+            if (_christmasCity == index)
+            {
+                _christmasA = null;
+                _christmasB = null;
+                _christmasCity = -1;
+            }
+            Debug.Log("[GemeoDigital] " +
+                      CityCatalog.Cities[index].Name +
+                      " descarregada (longe); a estrada continua.");
+        }
+
+        private IEnumerator DestroyCitySliced(GameObject root)
+        {
+            Transform tr = root.transform;
+            while (tr.childCount > 0)
+            {
+                int batch = Mathf.Min(24, tr.childCount);
+                for (int i = 0; i < batch; i++)
+                    Destroy(tr.GetChild(tr.childCount - 1).gameObject);
+                yield return null;
+            }
+            Destroy(root);
+        }
+
+        /// <summary>Troca de qualidade sem sair do lugar: descarrega
+        /// as cidades e os blocos de estrada e reconstrói ao redor
+        /// do jogador/ônibus, que não se movem.</summary>
+        private IEnumerator ReloadWorldInPlace()
+        {
+            IsLoading = true;
+            var wasLoaded = new List<int>(_cities.Keys);
+            foreach (int index in wasLoaded) UnloadCity(index);
+            if (_estradas != null) _estradas.RefreshQuality();
+            if (_margens != null) _margens.RefreshQuality();
+            // Cidade mais perto primeiro, depois as do raio de carga
+            Vector3 focus = FocusPosition;
+            wasLoaded.Sort(delegate (int a, int b)
+            {
+                float da = Vector3.Distance(focus,
+                                            ValeWorld.CityCenter(a));
+                float db = Vector3.Distance(focus,
+                                            ValeWorld.CityCenter(b));
+                return da.CompareTo(db);
+            });
+            foreach (int index in wasLoaded)
+                yield return LoadCityRoutine(index, false);
+            IsLoading = false;
+            UpdateStreamingCities(true);
+            RefreshProbe();
+        }
+
+        /// <summary>Coração do streaming: cidade mais perto, carga/
+        /// descarga por distância, tráfego e vida urbana seguindo a
+        /// cidade onde o jogador está, título do lugar.</summary>
+        private void UpdateStreamingCities(bool force)
+        {
+            if (!_worldReady && !force) return;
+            Vector3 focus = FocusPosition;
+            int nearest;
+            float distNearest = ValeWorld.DistToNearestCity(
+                focus.x, focus.z, out nearest);
+            CurrentCityIndex = nearest;
+            CityCenter = ValeWorld.CityCenter(nearest);
+            InCityArea = distNearest < 2600f;
+            if (InCityArea)
+                LocationTitle = CityCatalog.Cities[nearest].Name;
+            else
+            {
+                string road = ValeWorld.NearestRoadLabel(focus.x, focus.z);
+                LocationTitle = road != null
+                    ? road + " — rumo a " +
+                      CityCatalog.Cities[nearest].Name
+                    : "Zona rural do Vale";
+            }
+
+            for (int i = 0; i < CityCatalog.Cities.Length; i++)
+            {
+                float dist = Vector3.Distance(focus,
+                                              ValeWorld.CityCenter(i));
+                if (dist < CityLoadRadius && !_cities.ContainsKey(i) &&
+                    !_loadingCities.Contains(i))
+                    StartCoroutine(LoadCityRoutine(i, false));
+                else if (dist > CityUnloadRadius && i != nearest &&
+                         _cities.ContainsKey(i))
+                    UnloadCity(i);
+            }
+
+            // Tráfego/vida urbana da cidade onde o jogador está;
+            // no meio da estrada, sem tráfego urbano (o intermunicipal
+            // continua nas rodovias).
+            bool wantUrban = _cities.ContainsKey(nearest) &&
+                             distNearest < 3400f;
+            if (wantUrban && _trafficCity != nearest)
+                StartUrbanLife(nearest);
+            else if (!wantUrban && _trafficCity >= 0 &&
+                     Vector3.Distance(focus, ValeWorld.CityCenter(
+                         _trafficCity)) > 4600f)
+            {
+                _traffic.StopTraffic();
+                _trafficCity = -1;
+                CityLife life = GetComponent<CityLife>();
+                if (life != null) life.StopLife();
+                _lifeCity = -1;
+            }
+            if (wantUrban && _christmasCity != nearest &&
+                _cities.ContainsKey(nearest))
+                CreateChristmasLights(CityCenter, _cities[nearest],
+                                      nearest);
+        }
+
+        private void StartUrbanLife(int index)
+        {
+            CityBuildResult result;
+            if (!_cities.TryGetValue(index, out result)) return;
+            CityInfo city = CityCatalog.Cities[index];
+            Vector3 center = ValeWorld.CityCenter(index);
+            // Estacionados/obstáculos da cidade certa para o
+            // tráfego e o pedestre desviarem
+            CityBuilder.ParkedCars = result.ParkedCars;
+            CityBuilder.SidewalkObstacles = result.SidewalkObstacles;
             _traffic.CarCount = Quality == QualityLevel.Leve ? 12
                               : Quality == QualityLevel.Alta ? 48 : 24;
-            _traffic.StartTraffic(_currentCity.DrivableRoads, center,
-                                  Player.transform, _currentCity.Pois,
+            _traffic.StartTraffic(result.DrivableRoads, center,
+                                  Player.transform, result.Pois,
                                   city.Name,
                                   Quality == QualityLevel.Alta ? 2 : 1);
-            CityLife cityLife = GetComponent<CityLife>();
-            if (cityLife != null)
-                cityLife.StartLife(_currentCity.DrivableRoads, center,
-                                   Player.transform, Quality);
-            CreateChristmasLights(center);
-            IsLoading = false;
-            RefreshProbe();
-            _lastProbeHour = BahiaNow().Hour;
+            _trafficCity = index;
+            CityLife life = GetComponent<CityLife>();
+            if (life != null)
+                life.StartLife(result.DrivableRoads, center,
+                               Player.transform, Quality);
+            _lifeCity = index;
         }
 
         /// <summary>Footprints reais do OSM viram paredes de
         /// colisão (altura = height/levels do OSM, senão ~2
         /// pavimentos). Base um pouco abaixo do chão do relevo
         /// para a parede nunca flutuar numa ladeira.</summary>
-        private static void RegisterBuildingCollision(OsmCityData data)
+        private static IEnumerator RegisterBuildingCollisionSteps(
+            OsmCityData data)
         {
-            CollisionWorld.Clear();
-            if (data == null || data.buildings == null) return;
+            if (data == null || data.buildings == null) yield break;
             var points = new List<Vector3>(16);
+            int buildingIndex = 0;
             foreach (OsmBuilding building in data.buildings)
             {
+                if (++buildingIndex % 32 == 0) yield return null;
                 if (building == null || building.pts == null ||
                     building.pts.Length < 6)
                     continue;
@@ -863,18 +1288,30 @@ namespace GemeoDigital
                 CollisionWorld.AddPolygon(points, baseY,
                                           baseY + 1.2f + height);
             }
-            Debug.Log("[GemeoDigital] Colisão: " +
-                      CollisionWorld.WallCount + " paredes registradas.");
         }
 
         // ---------------- sol / hora real / POI próximo ----------------
 
         private void Update()
         {
-            UpdateSun();
-            UpdateClouds();
+            _sunDt += Time.deltaTime;
+            _sunTimer -= Time.deltaTime;
+            if (_sunTimer <= 0f)
+            {
+                _sunTimer = 0.25f;
+                UpdateSun(_sunDt);
+                _sunDt = 0f;
+            }
+            _cloudDt += Time.deltaTime;
+            _cloudTimer -= Time.deltaTime;
+            if (_cloudTimer <= 0f)
+            {
+                _cloudTimer = 0.05f;
+                UpdateClouds(_cloudDt);
+                _cloudDt = 0f;
+            }
             if (_rain != null && Player != null)
-                _rain.transform.position = Player.transform.position +
+                _rain.transform.position = FocusPosition +
                                            Vector3.up * 26f;
             UpdateChristmasLights();
             // Reflexos acompanham o jogador: re-renderiza o probe
@@ -883,10 +1320,10 @@ namespace GemeoDigital
             _probeTimer -= Time.deltaTime;
             if (_probeTimer <= 0f)
             {
-                _probeTimer = 2f;
-                if (_cityLoadedOnce && Player != null &&
-                    (Vector3.Distance(Player.transform.position,
-                                      _probePos) > 200f ||
+                _probeTimer = 3f;
+                if (_worldReady && Player != null &&
+                    (Vector3.Distance(FocusPosition,
+                                      _probePos) > 350f ||
                      Mathf.Abs(_wetAmount - _probeWet) > 0.5f))
                     RefreshProbe(); // rua molhou/secou: reflexo novo
             }
@@ -895,25 +1332,39 @@ namespace GemeoDigital
             {
                 _poiTimer = 0.5f;
                 UpdateNearestPoi();
-                UpdateStreetViewAlert();
+                UpdateSchoolBusAlert();
+            }
+            // Streaming da viagem: cidade vizinha carrega ao
+            // aproximar, distante descarrega, sem mover o jogador
+            _streamTimer -= Time.deltaTime;
+            if (_worldReady && _streamTimer <= 0f)
+            {
+                _streamTimer = 0.5f;
+                UpdateStreamingCities(false);
             }
         }
 
         private static DateTime BahiaNow()
         {
-            try
+            // Fuso resolvido uma vez so (25/12/2026): buscar por id
+            // a cada chamada era o custo escondido do relogio.
+            if (!_bahiaTzTried)
             {
-                TimeZoneInfo tz = TimeZoneInfo.FindSystemTimeZoneById(
-                    "America/Bahia");
-                return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz);
+                _bahiaTzTried = true;
+                try
+                {
+                    _bahiaTz = TimeZoneInfo.FindSystemTimeZoneById(
+                        "America/Bahia");
+                }
+                catch (Exception) { _bahiaTz = null; }
             }
-            catch (Exception)
-            {
-                return DateTime.UtcNow.AddHours(-3); // Bahia é UTC-3
-            }
+            if (_bahiaTz != null)
+                return TimeZoneInfo.ConvertTimeFromUtc(
+                    DateTime.UtcNow, _bahiaTz);
+            return DateTime.UtcNow.AddHours(-3); // Bahia é UTC-3
         }
 
-        private void UpdateSun()
+        private void UpdateSun(float dt)
         {
             DateTime now = BahiaNow();
             BahiaHourValue = now.Hour + now.Minute / 60f + now.Second / 3600f;
@@ -927,7 +1378,7 @@ namespace GemeoDigital
                     : BahiaHourValue < 17f ? "tarde"
                     : BahiaHourValue < 18.6f ? "entardecer" : "noite";
             }
-            if (now.Hour != _lastProbeHour && _cityLoadedOnce)
+            if (now.Hour != _lastProbeHour && _worldReady)
             {
                 _lastProbeHour = now.Hour;
                 RefreshProbe(); // reflexos acompanham a hora
@@ -1002,7 +1453,7 @@ namespace GemeoDigital
                 _rainAmount = rainTarget;
                 _wetAmount = rainTarget;
             }
-            float weatherDt = Time.deltaTime;
+            float weatherDt = dt;
             _cloudiness = Mathf.MoveTowards(_cloudiness, cloudTarget,
                                             weatherDt * 0.02f);
             _rainAmount = Mathf.MoveTowards(_rainAmount, rainTarget,
@@ -1038,7 +1489,7 @@ namespace GemeoDigital
                 _sun.transform.rotation = sunRotation;
                 // A luz acompanha o jogador (sombras sempre por perto)
                 if (Player != null)
-                    _sun.transform.position = Player.transform.position +
+                    _sun.transform.position = FocusPosition +
                                               Vector3.up * 120f;
                 // Sol forte e quente (HDR + ACES seguram o branco):
                 // meio-dia 2,45 levemente quente, bordas do dia
@@ -1087,6 +1538,50 @@ namespace GemeoDigital
             Color ground = MixDayGoldenNight(
                 Srgb(0.34f, 0.42f, 0.30f), Srgb(0.42f, 0.31f, 0.22f),
                 Srgb(0.02f, 0.03f, 0.03f), golden, nightFactor);
+            // Céu panorâmico CC0 do pacote da cidade (leva 2 GB):
+            // foto equiretangular com exposição/tinta pela hora real
+            // da Bahia; sem pacote, o gradiente próprio continua.
+            if (PacotesCidade.SkyTexture != null)
+            {
+                if (_skyPanoMaterial == null)
+                {
+                    Shader panoShader = Resources.Load<Shader>(
+                        "Shaders/SkyPanoramico");
+                    if (panoShader == null)
+                        panoShader = Shader.Find(
+                            "GemeoDigital/SkyPanoramico");
+                    if (panoShader != null)
+                    {
+                        _skyPanoMaterial = new Material(panoShader);
+                        _skyPanoMaterial.name = "CeuPacoteCidade";
+                    }
+                }
+                if (_skyPanoMaterial != null)
+                {
+                    _skyPanoMaterial.SetTexture(
+                        "_MainTex", PacotesCidade.SkyTexture);
+                    _skyPanoMaterial.SetFloat("_Exposure",
+                        Mathf.Lerp(0.16f, 1.55f,
+                                   Mathf.Clamp01(sunAmount * 1.6f)));
+                    Color tint = MixDayGoldenNight(
+                        new Color(1f, 1f, 1f),
+                        new Color(1.15f, 0.72f, 0.48f),
+                        new Color(0.35f, 0.45f, 0.75f),
+                        golden, nightFactor);
+                    _skyPanoMaterial.SetVector("_Tint", Vec(tint));
+                    _skyPanoMaterial.SetVector(
+                        "_HorizonColor", Vec(horizon));
+                    _skyPanoMaterial.SetVector(
+                        "_GroundColor", Vec(ground));
+                    _skyPanoMaterial.SetFloat(
+                        "_StarAmount", nightFactor);
+                    if (RenderSettings.skybox != _skyPanoMaterial)
+                        RenderSettings.skybox = _skyPanoMaterial;
+                }
+            }
+            else if (_skyboxMaterial != null &&
+                     RenderSettings.skybox != _skyboxMaterial)
+                RenderSettings.skybox = _skyboxMaterial;
             if (_skyboxMaterial != null && _skyIsGradient)
             {
                 _skyboxMaterial.SetVector("_ZenithColor", Vec(zenith));
@@ -1279,15 +1774,12 @@ namespace GemeoDigital
 
         private void UpdateNearestPoi()
         {
-            if (_currentCity == null || Player == null)
-            {
-                NearestPoiText = "";
-                return;
-            }
-            Vector3 pos = Player.transform.position;
+            Vector3 pos = FocusPosition;
+            CityBuildResult city = NearestLoadedCity();
             PoiInfo best = null;
             float bestDist = 400f;
-            foreach (PoiInfo poi in _currentCity.Pois)
+            if (city != null && city.Pois != null)
+            foreach (PoiInfo poi in city.Pois)
             {
                 float d = Vector3.Distance(pos, poi.Position);
                 if (d < bestDist) { bestDist = d; best = poi; }
@@ -1299,25 +1791,20 @@ namespace GemeoDigital
 
             double lat, lon;
             GeoMath.ToLatLon(pos, out lat, out lon);
+            string mode = DriveSystem.IsDriving ? "dirigindo"
+                        : InCityArea ? "andando" : "na estrada";
             InfoLine = string.Format("{0:F5}, {1:F5}  -  {2}  -  {3} (Bahia)",
-                lat, lon, Player.Flying ? "voando" : "andando",
+                lat, lon, mode,
                 BahiaTimeText);
         }
 
-        private void UpdateStreetViewAlert()
+        private void UpdateSchoolBusAlert()
         {
-            StreetViewCarNearby = false;
             SchoolBusNearby = false;
             if (_traffic == null || Player == null) return;
-            if (_traffic.HasStreetViewCar)
-            {
-                float d = Vector3.Distance(Player.transform.position,
-                                           _traffic.StreetViewCarPosition);
-                StreetViewCarNearby = d < 160f;
-            }
             if (_traffic.HasSchoolBus)
             {
-                float d = Vector3.Distance(Player.transform.position,
+                float d = Vector3.Distance(FocusPosition,
                                            _traffic.SchoolBusPosition);
                 SchoolBusNearby = d < 200f;
             }
@@ -1330,18 +1817,21 @@ namespace GemeoDigital
         // alternam (pisca). Só aparece em dezembro pela data real
         // da Bahia; fora de dezembro não cria nada.
 
-        private void CreateChristmasLights(Vector3 center)
+        private void CreateChristmasLights(Vector3 center,
+                                           CityBuildResult city,
+                                           int cityIndex)
         {
             _christmasA = null;
             _christmasB = null;
+            _christmasCity = cityIndex;
             if (BahiaNow().Month != 12) return;
-            if (_currentCity == null || _currentCity.Root == null) return;
+            if (city == null || city.Root == null) return;
 
             // Praça mais perto do centro, se houver; senão o centro.
             Vector3 spot = center + new Vector3(14f, 0f, 14f);
             float bestDist = 700f;
-            if (_currentCity.Pois != null)
-                foreach (PoiInfo poi in _currentCity.Pois)
+            if (city.Pois != null)
+                foreach (PoiInfo poi in city.Pois)
                 {
                     string kind = poi.Kind ?? "";
                     string name = (poi.Name ?? "").ToLowerInvariant();
@@ -1437,7 +1927,7 @@ namespace GemeoDigital
                 }
             }
 
-            Transform parent = _currentCity.Root.transform;
+            Transform parent = city.Root.transform;
             treeBuilder.BuildInto(parent, "ArvoreDeNatal",
                                   MaterialFactory.Plain, true, true);
             _christmasA = BuildChristmasMesh(builderA, parent, "LuzinhasNatalA");

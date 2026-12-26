@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -277,7 +278,7 @@ namespace GemeoDigital
             }
         }
 
-        /// <summary>Esfera simples (câmera 360° do carro, copas).</summary>
+        /// <summary>Esfera simples (copas e detalhes arredondados).</summary>
         public void AddSphere(Vector3 center, float radius,
                               int segments, int rings, Color color)
         {
@@ -345,6 +346,10 @@ namespace GemeoDigital
             mesh.SetTriangles(_tris, 0);
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
+            // Mesh estatica nunca e relida em CPU (25/12/2026):
+            // libera a copia da RAM e fica so na GPU — duas
+            // cidades detalhadas juntas cabem melhor nos 8 GB.
+            mesh.UploadMeshData(true);
             _finished.Add(mesh);
             _verts.Clear(); _normals.Clear(); _colors.Clear();
             _uvs.Clear(); _tris.Clear();
@@ -353,11 +358,28 @@ namespace GemeoDigital
         /// <summary>Fecha e devolve todas as meshes geradas.</summary>
         public List<Mesh> Finish()
         {
+            IEnumerator steps = FinishSteps();
+            while (steps.MoveNext()) { }
+            return _finished;
+        }
+
+        /// <summary>Fechamento fatiado (25/12/2026): uma celula
+        /// espacial por passo. Antes, fechar um material inteiro
+        /// (dezenas de celulas, cada uma com upload p/ GPU e
+        /// RecalculateTangents) caia num frame so na viagem.
+        /// Mesma ordem de meshes do Finish sincrono. O Flush de
+        /// uma celula (ate 60 mil vertices) continua sendo uma
+        /// chamada so — e o limite do passo.</summary>
+        public IEnumerator FinishSteps()
+        {
             Flush();
+            yield return null;
             if (_cells != null)
                 foreach (KeyValuePair<long, MeshBuilder> pair in _cells)
+                {
                     _finished.AddRange(pair.Value.Finish());
-            return _finished;
+                    yield return null;
+                }
         }
 
         /// <summary>Cria GameObjects filhos com as meshes e o material.</summary>
@@ -369,9 +391,24 @@ namespace GemeoDigital
         public void BuildInto(Transform parent, string name, Material material,
                               bool castShadows, bool receiveShadows)
         {
-            List<Mesh> meshes = Finish();
+            IEnumerator steps = BuildIntoSteps(parent, name, material,
+                                               castShadows,
+                                               receiveShadows);
+            while (steps.MoveNext()) { }
+        }
+
+        /// <summary>BuildInto fatiado: fechamento celula a celula
+        /// e GameObjects em lotes. A raiz da cidade nasce
+        /// desligada, entao nada parcial aparece na tela.</summary>
+        public IEnumerator BuildIntoSteps(Transform parent, string name,
+            Material material, bool castShadows, bool receiveShadows)
+        {
+            IEnumerator finishSteps = FinishSteps();
+            while (finishSteps.MoveNext()) yield return null;
+            List<Mesh> meshes = _finished;
             for (int i = 0; i < meshes.Count; i++)
             {
+                if (i > 0 && i % 8 == 0) yield return null;
                 var go = new GameObject(name + "_" + i);
                 go.transform.SetParent(parent, false);
                 var filter = go.AddComponent<MeshFilter>();

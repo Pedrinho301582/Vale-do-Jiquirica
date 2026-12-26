@@ -11,7 +11,7 @@ namespace GemeoDigital.Editor
     /// App Store. Rodar uma vez no Unity 6 antes do primeiro build.
     ///
     /// ATENCAO - decisoes do Joao antes do primeiro envio:
-    /// - Nome oficial completo (confirmado pelo Joao em 19/12/2026): "Vale Simulador: O Centenario Mutuipense"; productName curto: "Vale Simulador".
+    /// - Nome oficial completo (trocado pelo Joao em 25/12/2026): "Vale Simulador: Os Caminhos ate o Vale"; productName curto: "Vale Simulador".
     /// - Bundle id (provisorio: com.joaopedro.valesimulator; lancamento gratuito por APK/link, sem loja paga).
     ///   Depois que o app e publicado, o bundle id NUNCA pode mudar.
     /// </summary>

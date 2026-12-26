@@ -1,0 +1,120 @@
+{
+ "jogo": "Vale Simulador: Os Caminhos até o Vale",
+ "versao": "V1.0.1",
+ "destinoInstalacao": "Application.persistentDataPath/ValeSimuladorPacotes/V1.0.1/",
+ "observacao": "Cada zip extrai Pacotes/<Cidade>/ e a fatia de BaseDetalhe/ atribuida a ele, sem duplicar detalhe. A URL base de download fica em InstaladorPacotes.cs (UrlBasePacotes), ainda nao publicada.",
+ "pacotes": [
+  {
+   "cidade": "Mutuipe",
+   "nome": "Mutuípe",
+   "arquivo": "ValeSimulador-V1.0.1-pacote-Mutuipe.zip",
+   "tamanhoZipGB": "0,394 GB",
+   "bytesZip": 394383097,
+   "sha256Zip": "19ca54fe297419187fefc2e1cd5e2ef3ddbe419ac10db9b2ac172db14860d7cc",
+   "tamanhoExtraidoGB": "0,409 GB",
+   "bytesExtraido": 409471607,
+   "arquivos": 94,
+   "destinoInstalacao": "Application.persistentDataPath/ValeSimuladorPacotes/V1.0.1/Pacotes/Mutuipe/ (+ fatia BaseDetalhe/ do mesmo zip)",
+   "detalheCompartilhado": []
+  },
+  {
+   "cidade": "Amargosa",
+   "nome": "Amargosa",
+   "arquivo": "ValeSimulador-V1.0.1-pacote-Amargosa.zip",
+   "tamanhoZipGB": "0,385 GB",
+   "bytesZip": 385218178,
+   "sha256Zip": "df2ef06a4ed6bb47d8b38e97ee8f3ff31682cb2898898b78dbae78d872eb3dc9",
+   "tamanhoExtraidoGB": "0,407 GB",
+   "bytesExtraido": 407003334,
+   "arquivos": 92,
+   "destinoInstalacao": "Application.persistentDataPath/ValeSimuladorPacotes/V1.0.1/Pacotes/Amargosa/ (+ fatia BaseDetalhe/ do mesmo zip)",
+   "detalheCompartilhado": [
+    "BaseDetalhe/Textures/dirtN.jpg",
+    "BaseDetalhe/Textures/acostamentoN.jpg",
+    "BaseDetalhe/Textures/grassR.jpg",
+    "BaseDetalhe/Textures/tiles.jpg",
+    "BaseDetalhe/Textures/acostamento.jpg"
+   ]
+  },
+  {
+   "cidade": "Jiquirica",
+   "nome": "Jiquiriçá",
+   "arquivo": "ValeSimulador-V1.0.1-pacote-Jiquirica.zip",
+   "tamanhoZipGB": "0,381 GB",
+   "bytesZip": 380819710,
+   "sha256Zip": "7c544b5808394efe9a4d63bde15795a3f3bb645449c6b93ff78633a5f5152813",
+   "tamanhoExtraidoGB": "0,407 GB",
+   "bytesExtraido": 407009451,
+   "arquivos": 97,
+   "destinoInstalacao": "Application.persistentDataPath/ValeSimuladorPacotes/V1.0.1/Pacotes/Jiquirica/ (+ fatia BaseDetalhe/ do mesmo zip)",
+   "detalheCompartilhado": [
+    "BaseDetalhe/Textures/asphalt.jpg",
+    "BaseDetalhe/Textures/dirt.jpg",
+    "BaseDetalhe/AudioVale/amb_bairro.ogg",
+    "BaseDetalhe/AudioVale/amb_chuva.ogg",
+    "BaseDetalhe/Textures/rodovia_asfaltoN.jpg",
+    "BaseDetalhe/Textures/bark.jpg",
+    "BaseDetalhe/Textures/asphaltN.jpg",
+    "BaseDetalhe/Textures/asphaltR.jpg",
+    "BaseDetalhe/Textures/concreteN.jpg",
+    "BaseDetalhe/Textures/mato_regionalR.jpg"
+   ]
+  },
+  {
+   "cidade": "Laje",
+   "nome": "Laje",
+   "arquivo": "ValeSimulador-V1.0.1-pacote-Laje.zip",
+   "tamanhoZipGB": "0,380 GB",
+   "bytesZip": 379769280,
+   "sha256Zip": "2c26ca7962a37a2f14b43df8460ea40daae0f5824802a888696aa5586f761631",
+   "tamanhoExtraidoGB": "0,407 GB",
+   "bytesExtraido": 407013752,
+   "arquivos": 100,
+   "destinoInstalacao": "Application.persistentDataPath/ValeSimuladorPacotes/V1.0.1/Pacotes/Laje/ (+ fatia BaseDetalhe/ do mesmo zip)",
+   "detalheCompartilhado": [
+    "BaseDetalhe/AudioVale/radio965_manha.ogg",
+    "BaseDetalhe/AudioVale/radio965_tarde.ogg",
+    "BaseDetalhe/Textures/cobble.jpg",
+    "BaseDetalhe/AudioVale/amb_grilos.ogg",
+    "BaseDetalhe/Textures/mato_regionalN.jpg",
+    "BaseDetalhe/AudioVale/amb_cidade.ogg",
+    "BaseDetalhe/AudioVale/amb_feira.ogg",
+    "BaseDetalhe/AudioVale/amb_passaros.ogg",
+    "BaseDetalhe/Textures/plaster.jpg",
+    "BaseDetalhe/Textures/plasterN.jpg",
+    "BaseDetalhe/Textures/tilesN.jpg",
+    "BaseDetalhe/Textures/concrete.jpg",
+    "BaseDetalhe/AudioVale/radio965_vinheta.ogg"
+   ]
+  },
+  {
+   "cidade": "Ubaira",
+   "nome": "Ubaíra",
+   "arquivo": "ValeSimulador-V1.0.1-pacote-Ubaira.zip",
+   "tamanhoZipGB": "0,378 GB",
+   "bytesZip": 377893392,
+   "sha256Zip": "fadd51fa68718432e37e55034fdc6048bc16f6af8f88acb6843314f4c3afeea7",
+   "tamanhoExtraidoGB": "0,407 GB",
+   "bytesExtraido": 407050724,
+   "arquivos": 95,
+   "destinoInstalacao": "Application.persistentDataPath/ValeSimuladorPacotes/V1.0.1/Pacotes/Ubaira/ (+ fatia BaseDetalhe/ do mesmo zip)",
+   "detalheCompartilhado": [
+    "BaseDetalhe/AudioVale/radio965_estrada.ogg",
+    "BaseDetalhe/AudioVale/radio965_noite.ogg",
+    "BaseDetalhe/Textures/rodovia_asfalto.jpg",
+    "BaseDetalhe/Textures/mato_regional.jpg",
+    "BaseDetalhe/AudioVale/amb_onibus_rodovia.ogg",
+    "BaseDetalhe/Textures/grass.jpg",
+    "BaseDetalhe/Textures/grassN.jpg",
+    "BaseDetalhe/Textures/cobbleN.jpg",
+    "BaseDetalhe/Textures/barkN.jpg",
+    "BaseDetalhe/Textures/tilesR.jpg",
+    "BaseDetalhe/Textures/acostamentoR.jpg"
+   ]
+  }
+ ],
+ "totalZipGB": "1,918 GB",
+ "totalBytesZip": 1918083657,
+ "totalExtraidoGB": "2,038 GB",
+ "totalBytesExtraido": 2037548868
+}

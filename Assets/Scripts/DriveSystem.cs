@@ -10,18 +10,19 @@ namespace GemeoDigital
     /// menos em velocidade, balanço de carroceria nas curvas e nas
     /// freadas, rodas girando/esterçando, luz de freio e setas.
     ///
-    /// Controles:
-    /// - Celular: volante arrastável (canto inferior esquerdo),
-    ///   pedais de freio e acelerador (canto inferior direito),
-    ///   botões de câmera, porta e buzina.
-    /// - PC: W/S ou setas aceleram/freiam, A/D esterçam,
-    ///   V troca a câmera, P abre a porta, H buzina, G entra/sai.
-    /// Câmeras: externa atrás do ônibus e interna no banco do
-    /// motorista (painel, volante e rua pelo para-brisa grande).
+    /// Controles (SEM botões na tela; teclas F1-F9 do João):
+    /// W/S ou setas aceleram/freiam, A/D esterçam, arrastar o
+    /// mouse olha ao redor da cabine, F3 entra/sai do ônibus,
+    /// F5 porta, F6 buzina, F7 farol, F8 limpador. Sem
+    /// volante/pedais de toque: no Android é preciso
+    /// teclado/controle externo.
+    /// Câmera somente em primeira pessoa (ordem do João em
+    /// 24/12/2026): olhos do motorista no banco, com painel,
+    /// volante e rua pelo para-brisa grande. Não existe vista
+    /// de fora do ônibus nem alternância de câmera.
     /// v0.7: colisão com casas/prédios (CollisionWorld, 3 círculos
     /// ao longo da carroceria): bate, freia no impacto e desliza
-    /// raspando na parede — não atravessa mais a casa. A câmera
-    /// externa também não entra dentro da parede.
+    /// raspando na parede — não atravessa mais a casa.
     /// </summary>
     public class DriveSystem : MonoBehaviour
     {
@@ -46,6 +47,16 @@ namespace GemeoDigital
         {
             get { return IsDriving ? Instance._speed : 0f; }
         }
+        /// <summary>Meio comprimento real do micro-ônibus do João
+        /// (p/ o tráfego frear com a folga certa).</summary>
+        public static float BusHalfLength
+        {
+            get
+            {
+                return IsDriving && Instance._visual != null
+                    ? Instance._visual.LengthMeters * 0.5f : 4.60f;
+            }
+        }
 
         private GameObject _bus;
         private CarVisual _visual;
@@ -56,22 +67,31 @@ namespace GemeoDigital
         private float _wheelSpin;
         private float _door01;
         private bool _doorOpen;
-        private bool _interiorCam;
+        private float _lookYaw;    // olhar ao redor da cabine,
+        private float _lookPitch;  // sempre dos olhos do motorista
+        private bool _lookDragging;
+        private Vector2 _lastLookPos;
         private float _bodyRoll;
         private float _bodyPitch;
         private float _impactShake; // tranco curto ao bater na parede
         private float _fuel = 0.82f;   // painel vivo (v0.8, padrão
         private float _odometerKm;     // simulador de caminhão)
         private AudioSource _horn;
-        private GUIStyle _btnStyle;
-        private GUIStyle _speedStyle;
-        private GUIStyle _smallStyle;
-        private Texture2D _panelTex;
-        private Texture2D _wheelTex;
+        private Light _headlightL, _headlightR;
+        private bool _headlightsOn;
+        private GUIStyle _speedStyle, _speedUnitStyle, _gearStyle;
+        private GUIStyle _dashLabelStyle;
+        private GUIStyle _doorStyle;
+        private float _styleScale = -1f;
+        private Camera _playerCam; // cache: GetComponentInChildren
+                                   // a cada LateUpdate era varredura
+        private string _dashLine1, _dashLine2, _speedText;
+        private float _dashNextTime;
+        private int _speedShown = -1;
 
         private const float MaxSpeed = 22.2f;    // 80 km/h
         private const float MaxReverse = -3.6f;  // ~13 km/h de ré
-        private const float WheelBase = 6.20f;
+        private float _wheelBase = 5.10f; // do micro inclinado
 
         private void Awake()
         {
@@ -83,7 +103,7 @@ namespace GemeoDigital
             if (Instance == this) Instance = null;
         }
 
-        /// <summary>Entra/sai do ônibus (botão do HUD ou tecla G).</summary>
+        /// <summary>Entra/sai do ônibus (tecla F3).</summary>
         public void ToggleDrive()
         {
             if (_bus != null) ExitBus();
@@ -102,25 +122,39 @@ namespace GemeoDigital
             _yaw = player.transform.eulerAngles.y;
             pos.y = TerrainHeight.Sample(pos.x, pos.z) + 0.08f;
 
-            _bus = CarFactory.CreateUrbanBus(boot.CurrentCityName, 5);
+            // O João dirige a silhueta urbana de frente inclinada
+            // e grade larga (9,20 m), com a cabine/painel e a UI
+            // moderna de sempre.
+            _bus = CarFactory.CreateUrbanBus(boot.CurrentCityName, 5,
+                                             BusVariant.UrbanoInclinado);
             _bus.name = "OnibusDoJoao";
             _bus.transform.SetParent(transform, false);
+            _visual = _bus.GetComponent<CarVisual>();
+            _wheelBase = _visual.WheelBaseMeters;
             // Se nasceu encostado numa parede, sai dela antes de
             // aparecer (sem pulo visível: ainda não foi desenhado).
             Vector3 spawnPush;
             CollisionWorld.ResolveVehicle(ref pos, pos, _yaw,
-                1.25f, 5.25f, pos.y, pos.y + 3.10f, out spawnPush);
+                _visual.WidthMeters * 0.5f,
+                _visual.LengthMeters * 0.5f,
+                pos.y, pos.y + _visual.HeightMeters + 0.05f,
+                out spawnPush);
             _bus.transform.position = pos;
             _bus.transform.rotation = Quaternion.Euler(0f, _yaw, 0f);
-            _visual = _bus.GetComponent<CarVisual>();
             _speed = 0f;
             _steer = 0f;
             _steerTarget = 0f;
             _door01 = 0f;
             _doorOpen = false;
-            _interiorCam = false;
+            _lookYaw = 0f;
+            _lookPitch = 0f;
+            _lookDragging = false;
 
-            player.Flying = false;
+            // Farois do onibus do Joao (F7 liga/desliga; feixe real
+            // na frente, sem botao na tela).
+            _headlightsOn = false;
+            _headlightL = MakeHeadlight(-0.78f);
+            _headlightR = MakeHeadlight(0.78f);
             player.InputLocked = true;
             if (Cursor.lockState == CursorLockMode.Locked)
                 Cursor.lockState = CursorLockMode.None;
@@ -133,8 +167,10 @@ namespace GemeoDigital
             {
                 // Desce pela porta, do lado direito do ônibus.
                 Vector3 side = _bus.transform.right * 2.6f;
+                float doorForward = _visual != null
+                    ? _visual.LengthMeters * 0.5f - 0.85f : 3.75f;
                 Vector3 pos = _bus.transform.position + side +
-                              _bus.transform.forward * 3.4f;
+                              _bus.transform.forward * doorForward;
                 pos.y = TerrainHeight.Sample(pos.x, pos.z) +
                         (boot != null && boot.Player != null
                             ? boot.Player.EyeHeight : 1.7f);
@@ -147,7 +183,7 @@ namespace GemeoDigital
                 if (boot != null && boot.Player != null)
                 {
                     boot.Player.InputLocked = false;
-                    boot.Player.Teleport(pos, _yaw);
+                    boot.Player.PlaceAt(pos, _yaw);
                 }
                 Destroy(_bus);
             }
@@ -157,29 +193,16 @@ namespace GemeoDigital
             _impactShake = 0f;
         }
 
-        /// <summary>Troca de cidade/qualidade: o ônibus some junto
-        /// com a cidade antiga e o jogador volta a andar.</summary>
-        public void OnCityChanged()
-        {
-            if (_bus == null) return;
-            Destroy(_bus);
-            _bus = null;
-            _visual = null;
-            _speed = 0f;
-            Bootstrap boot = Bootstrap.Instance;
-            if (boot != null && boot.Player != null)
-                boot.Player.InputLocked = false;
-            if (boot != null && boot.MainCamera != null)
-                boot.MainCamera.fieldOfView = 62f;
-        }
-
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.G)) ToggleDrive();
+            if (Input.GetKeyDown(KeyCode.F3)) ToggleDrive();
             if (_bus == null) return;
-            if (Input.GetKeyDown(KeyCode.V)) _interiorCam = !_interiorCam;
-            if (Input.GetKeyDown(KeyCode.P)) ToggleDoor();
-            if (Input.GetKeyDown(KeyCode.H)) Honk();
+            HandleCabLook();
+            if (Input.GetKeyDown(KeyCode.F5)) ToggleDoor();
+            if (Input.GetKeyDown(KeyCode.F6)) Honk();
+            if (Input.GetKeyDown(KeyCode.F7)) ToggleHeadlights();
+            if (Input.GetKeyDown(KeyCode.F8) && _visual != null)
+                _visual.WipersManualOn = !_visual.WipersManualOn;
 
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             float throttle = 0f;   // -1 freio/ré .. 1 acelerador
@@ -187,7 +210,6 @@ namespace GemeoDigital
                 throttle += 1f;
             if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow))
                 throttle -= 1f;
-            throttle += TouchThrottle;
             throttle = Mathf.Clamp(throttle, -1f, 1f);
 
             float keySteer = 0f;
@@ -196,7 +218,7 @@ namespace GemeoDigital
             if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow))
                 keySteer += 1f;
             if (keySteer != 0f) _steerTarget = keySteer;
-            else if (!WheelDragging && TouchSteer == 0f)
+            else
                 _steerTarget = Mathf.MoveTowards(_steerTarget, 0f, dt * 2.2f);
             _steer = Mathf.MoveTowards(_steer, _steerTarget, dt * 3.2f);
 
@@ -221,7 +243,7 @@ namespace GemeoDigital
                      Mathf.Abs(_speed) * 0.020f));
             // Painel vivo conta AQUI, uma vez por frame (antes era
             // dentro do OnGUI: 2+ chamadas/frame contavam em dobro
-            // e só na câmera interna).
+            // e só com o painel visível).
             _fuel = Mathf.Max(0.05f,
                 _fuel - Mathf.Abs(_speed) * dt * 0.00004f);
             _odometerKm += Mathf.Abs(_speed) * dt / 1000f;
@@ -234,7 +256,7 @@ namespace GemeoDigital
             float steerDeg = _steer * maxSteerDeg;
             if (Mathf.Abs(_speed) > 0.05f)
             {
-                float yawRate = _speed / WheelBase *
+                float yawRate = _speed / _wheelBase *
                     Mathf.Tan(steerDeg * Mathf.Deg2Rad) * Mathf.Rad2Deg;
                 _yaw += yawRate * dt;
             }
@@ -254,8 +276,11 @@ namespace GemeoDigital
                 pos += forward * (travel / steps);
                 Vector3 push;
                 if (CollisionWorld.ResolveVehicle(
-                        ref pos, prev, _yaw, 1.25f, 5.25f,
-                        pos.y, pos.y + 3.10f, out push) &&
+                        ref pos, prev, _yaw,
+                        _visual.WidthMeters * 0.5f,
+                        _visual.LengthMeters * 0.5f,
+                        pos.y, pos.y + _visual.HeightMeters + 0.05f,
+                        out push) &&
                     push.sqrMagnitude > 0.000001f)
                 {
                     // Componente do empurrão contra o movimento =
@@ -298,7 +323,8 @@ namespace GemeoDigital
                 _bodyRoll + shake * 0.6f);
 
             // Rodas, freio, setas e porta
-            _wheelSpin += _speed * dt / 0.48f * Mathf.Rad2Deg;
+            _wheelSpin += _speed * dt /
+                Mathf.Max(0.30f, _visual.WheelRadius) * Mathf.Rad2Deg;
             if (_visual != null)
             {
                 if (_visual.Wheels != null)
@@ -339,57 +365,102 @@ namespace GemeoDigital
                     Mathf.Clamp01(Time.deltaTime * 3f));
             }
             Transform player = boot.Player.transform;
+            if (_playerCam == null)
+                _playerCam = player.GetComponentInChildren<Camera>();
             Vector3 busPos = _bus.transform.position;
             Quaternion busRot = Quaternion.Euler(0f, _yaw, 0f);
 
-            if (_interiorCam)
+            // Primeira pessoa somente: olhos do motorista no banco,
+            // painel e volante na frente, rua pelo para-brisa
+            // grande (estilo Rodobus). Olhar ao redor gira só a
+            // cabeça; a posição continua fixa no banco.
+            float seatZ = _visual != null
+                ? _visual.LengthMeters * 0.5f - 1.40f : 3.20f;
+            Vector3 seat = busPos + busRot *
+                new Vector3(-0.63f, 2.02f, seatZ);
+            player.position = seat;
+            player.rotation = busRot;
+            Camera cam = _playerCam;
+            if (cam != null)
+                cam.transform.localRotation = Quaternion.Euler(
+                    3f + _lookPitch, _lookYaw, 0f);
+        }
+
+        /// <summary>Olhar ao redor dentro da cabine arrastando o
+        /// mouse (PC) ou o dedo na parte livre da tela (celular).
+        /// A câmera nunca sai dos olhos do motorista: só gira a
+        /// cabeça, com limites de pescoço de verdade.</summary>
+        private void HandleCabLook()
+        {
+            // Arrastar o mouse olha ao redor da cabine.
+            Vector3 mouse3 = Input.mousePosition;
+            Vector2 mouse = new Vector2(mouse3.x, mouse3.y);
+            if (Input.GetMouseButtonDown(0) && IsCabLookZone(mouse))
             {
-                // Banco do motorista: painel e volante na frente,
-                // rua pelo para-brisa grande (estilo Rodobus).
-                Vector3 seat = busPos + busRot * new Vector3(-0.65f, 2.02f, 3.55f);
-                player.position = seat;
-                player.rotation = busRot;
-                Camera cam = player.GetComponentInChildren<Camera>();
-                if (cam != null)
-                    cam.transform.localRotation = Quaternion.Euler(3f, 0f, 0f);
+                _lookDragging = true;
+                _lastLookPos = mouse;
             }
-            else
+            if (_lookDragging && Input.GetMouseButton(0))
             {
-                // Câmera externa atrás e acima, suave.
-                // Auditoria 20/12: 14,5 m atras e 6,2 m acima fazia o
-                // onibus de 10,5 m parecer miniatura. Mais perto e
-                // mais baixo, ele volta a ter o tamanho dele.
-                Vector3 back = busPos - busRot * Vector3.forward * 11.5f +
-                               Vector3.up * 4.6f;
-                float minY = TerrainHeight.Sample(back.x, back.z) + 2.2f;
-                if (back.y < minY) back.y = minY;
-                // Câmera externa não entra na parede da casa atrás.
-                Vector3 camPush;
-                CollisionWorld.ResolveCircle(ref back, busPos, 0.45f,
-                    back.y - 1.7f, back.y + 0.4f, out camPush);
-                player.position = Vector3.Lerp(player.position, back,
-                                               Mathf.Clamp01(Time.deltaTime * 4.5f));
-                Vector3 lookAt = busPos + busRot * Vector3.forward * 7f +
-                                 Vector3.up * 1.6f;
-                Vector3 dir = lookAt - player.position;
-                if (dir.sqrMagnitude > 0.01f)
-                {
-                    Quaternion look = Quaternion.LookRotation(dir.normalized,
-                                                              Vector3.up);
-                    player.rotation = Quaternion.Slerp(player.rotation, look,
-                        Mathf.Clamp01(Time.deltaTime * 5f));
-                    Camera cam = player.GetComponentInChildren<Camera>();
-                    if (cam != null)
-                    {
-                        // O pitch vai no jogador; câmera reta.
-                        float pitch = look.eulerAngles.x;
-                        if (pitch > 180f) pitch -= 360f;
-                        player.rotation = Quaternion.Euler(0f,
-                            look.eulerAngles.y, 0f);
-                        cam.transform.localRotation =
-                            Quaternion.Euler(pitch, 0f, 0f);
-                    }
-                }
+                Vector2 delta = mouse - _lastLookPos;
+                _lastLookPos = mouse;
+                ApplyCabLook(delta, 0.22f);
+            }
+            if (!Input.GetMouseButton(0)) _lookDragging = false;
+        }
+
+        private void ApplyCabLook(Vector2 delta, float sensitivity)
+        {
+            _lookYaw = Mathf.Clamp(
+                _lookYaw + delta.x * sensitivity, -75f, 75f);
+            _lookPitch = Mathf.Clamp(
+                _lookPitch - delta.y * sensitivity, -32f, 38f);
+        }
+
+        /// <summary>Parte livre da tela p/ olhar ao redor: fora da
+        /// margem superior do HUD e do celular do jogo aberto.</summary>
+        private static bool IsCabLookZone(Vector2 posFromBottom)
+        {
+            float fromTop = Screen.height - posFromBottom.y;
+            if (fromTop < Hud.TopBarHeightPx) return false;
+            if (PhoneHud.ContainsScreenPoint(posFromBottom)) return false;
+            return true;
+        }
+
+        private Light MakeHeadlight(float x)
+        {
+            var go = new GameObject("FarolOnibus");
+            go.transform.SetParent(_bus.transform, false);
+            float front = _visual != null
+                ? _visual.LengthMeters * 0.5f : 4.6f;
+            go.transform.localPosition = new Vector3(x, 0.95f, front);
+            var light = go.AddComponent<Light>();
+            light.type = LightType.Spot;
+            light.spotAngle = 52f;
+            light.range = 55f;
+            light.intensity = 0f;
+            // Desligado de verdade (25/12/2026): luz com intensidade
+            // zero mas enabled entra na lista de luzes do forward.
+            light.enabled = false;
+            light.shadows = LightShadows.None;
+            light.color = new Color(1f, 0.94f, 0.82f);
+            return light;
+        }
+
+        /// <summary>F7: farol do ônibus liga/desliga.</summary>
+        public void ToggleHeadlights()
+        {
+            _headlightsOn = !_headlightsOn;
+            float intensity = _headlightsOn ? 2.6f : 0f;
+            if (_headlightL != null)
+            {
+                _headlightL.enabled = _headlightsOn;
+                _headlightL.intensity = intensity;
+            }
+            if (_headlightR != null)
+            {
+                _headlightR.enabled = _headlightsOn;
+                _headlightR.intensity = intensity;
             }
         }
 
@@ -433,67 +504,37 @@ namespace GemeoDigital
             return clip;
         }
 
-        // ---------------- controles de toque (OnGUI) ----------------
+        // ---------------- velocímetro/painel (OnGUI) ----------------
+        // Sem botões na tela (ordem do João): só instrumentos.
 
-        private float TouchThrottle;
-        private float TouchSteer;
-        private bool WheelDragging;
-        private int _wheelTouchId = -1;
-        private float _lastWheelAngle;
+        private string SpeedText(float kmh)
+        {
+            int shown = Mathf.RoundToInt(kmh);
+            if (shown != _speedShown)
+            {
+                _speedShown = shown;
+                _speedText = shown.ToString();
+            }
+            return _speedText;
+        }
 
         private void EnsureStyles()
         {
             float s = Hud.UiScale;
-            if (_btnStyle != null &&
-                Mathf.Abs(_btnStyle.fontSize - 17f * s) < 2f) return;
-            _btnStyle = new GUIStyle(GUI.skin.button)
-            {
-                fontSize = Mathf.RoundToInt(17f * s),
-                fontStyle = FontStyle.Bold,
-            };
-            _speedStyle = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(34f * s),
-                fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = Color.white },
-            };
-            _smallStyle = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(14f * s),
-                alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = Color.white },
-            };
-            if (_panelTex == null)
-            {
-                _panelTex = new Texture2D(1, 1);
-                _panelTex.SetPixel(0, 0, new Color(0f, 0f, 0f, 0.45f));
-                _panelTex.Apply();
-                _wheelTex = MakeWheelTexture(256);
-            }
-        }
-
-        /// <summary>Volante desenhado em código (aro + raios).</summary>
-        private static Texture2D MakeWheelTexture(int size)
-        {
-            var tex = new Texture2D(size, size);
-            float c = size / 2f;
-            for (int y = 0; y < size; y++)
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = x - c, dy = y - c;
-                    float dist = Mathf.Sqrt(dx * dx + dy * dy) / c;
-                    float ang = Mathf.Atan2(dy, dx);
-                    bool rim = dist > 0.82f && dist < 0.99f;
-                    bool hub = dist < 0.20f;
-                    bool spoke = dist >= 0.20f && dist <= 0.84f &&
-                        (Mathf.Abs(Mathf.Sin(ang)) < 0.10f && dy < 0f ||
-                         Mathf.Abs(Mathf.Cos(ang)) < 0.10f && dy > 0f);
-                    float a = rim || hub || spoke ? 0.88f : 0f;
-                    tex.SetPixel(x, y, new Color(0.10f, 0.10f, 0.12f, a));
-                }
-            tex.Apply();
-            return tex;
+            if (_speedStyle != null && Mathf.Abs(_styleScale - s) < 0.02f)
+                return;
+            _styleScale = s;
+            _speedStyle = UiTheme.Label(s, 40, UiTheme.TextMain, true,
+                                        TextAnchor.MiddleCenter);
+            _speedUnitStyle = UiTheme.Label(s, 14, UiTheme.TextFaint, true,
+                                            TextAnchor.MiddleCenter);
+            _gearStyle = UiTheme.Label(s, 20, Color.white, true,
+                                       TextAnchor.MiddleCenter);
+            _dashLabelStyle = UiTheme.Label(s, 14, UiTheme.TextMuted, true,
+                                            TextAnchor.MiddleCenter);
+            _doorStyle = UiTheme.Label(s, 14,
+                new Color(0.18f, 0.10f, 0.02f), true,
+                TextAnchor.MiddleCenter);
         }
 
         private void OnGUI()
@@ -505,65 +546,31 @@ namespace GemeoDigital
             // Velocímetro + marcha
             float kmh = Mathf.Abs(_speed) * 3.6f;
             string gear = _speed < -0.2f ? "R" : _speed > 0.2f ? "D" : "N";
-            var speedRect = new Rect(Screen.width / 2f - 90f * s,
-                                     Screen.height - 118f * s,
-                                     180f * s, 58f * s);
-            GUI.DrawTexture(speedRect, _panelTex);
-            GUI.Label(speedRect, Mathf.RoundToInt(kmh) + " km/h  " + gear,
-                      _speedStyle);
+            var speedRect = new Rect(Screen.width / 2f - 105f * s,
+                                     Screen.height - 128f * s,
+                                     210f * s, 72f * s);
+            UiTheme.DrawPanel(speedRect);
+            GUI.Label(new Rect(speedRect.x + 8f * s, speedRect.y + 4f * s,
+                               128f * s, 46f * s),
+                      SpeedText(kmh), _speedStyle);
+            GUI.Label(new Rect(speedRect.x + 8f * s, speedRect.y + 48f * s,
+                               128f * s, 20f * s),
+                      "km/h", _speedUnitStyle);
+            var gearPill = new Rect(speedRect.x + speedRect.width - 58f * s,
+                                    speedRect.y + 14f * s, 44f * s, 44f * s);
+            UiTheme.DrawPill(gearPill,
+                             gear == "R" ? UiTheme.Amber : UiTheme.Accent);
+            GUI.Label(gearPill, gear, _gearStyle);
             if (_door01 > 0.25f)
-                GUI.Label(new Rect(Screen.width / 2f - 120f * s,
-                                   Screen.height - 150f * s, 240f * s, 26f * s),
-                          "Porta aberta", _smallStyle);
-            if (_interiorCam)
-                DrawLiveDashboard(s, kmh, gear);
+            {
+                var doorPill = new Rect(Screen.width / 2f - 95f * s,
+                                        Screen.height - 164f * s,
+                                        190f * s, 30f * s);
+                UiTheme.DrawPill(doorPill, UiTheme.Amber);
+                GUI.Label(doorPill, "Porta aberta", _doorStyle);
+            }
+            DrawLiveDashboard(s, kmh, gear);
 
-            // Volante arrastável (canto inferior esquerdo)
-            float wheelR = Mathf.Min(Screen.width, Screen.height) * 0.17f;
-            Vector2 wheelCenterGui = new Vector2(wheelR + 26f * s,
-                                                 Screen.height - wheelR - 26f * s);
-            HandleWheelTouch(wheelCenterGui, wheelR);
-            Matrix4x4 oldMatrix = GUI.matrix;
-            GUIUtility.RotateAroundPivot(_steer * 115f, wheelCenterGui);
-            GUI.DrawTexture(new Rect(wheelCenterGui.x - wheelR,
-                                     wheelCenterGui.y - wheelR,
-                                     wheelR * 2f, wheelR * 2f), _wheelTex);
-            GUI.matrix = oldMatrix;
-
-            // Pedais (canto inferior direito): freio e acelerador
-            float pw = 96f * s, ph = 128f * s, margin = 14f * s;
-            float px = Screen.width - pw - margin;
-            float py = Screen.height - ph - margin;
-            bool accel = GUI.RepeatButton(new Rect(px, py, pw, ph),
-                                          "ACELERAR", _btnStyle);
-            bool brake = GUI.RepeatButton(
-                new Rect(px - pw - margin, py + ph * 0.22f, pw, ph * 0.78f),
-                "FREIO", _btnStyle);
-            TouchThrottle = (accel ? 1f : 0f) + (brake ? -1f : 0f);
-
-            // Botões acima dos pedais: câmera, porta, buzina, sair
-            float bw = 118f * s, bh = 50f * s;
-            float bx = Screen.width - bw - margin;
-            float by = py - bh - margin;
-            if (GUI.Button(new Rect(bx, by, bw, bh),
-                           _interiorCam ? "Camera fora" : "Camera dentro",
-                           _btnStyle))
-                _interiorCam = !_interiorCam;
-            by -= bh + margin;
-            if (GUI.Button(new Rect(bx, by, bw, bh),
-                           _doorOpen ? "Fechar porta" : "Abrir porta",
-                           _btnStyle))
-                ToggleDoor();
-            by -= bh + margin;
-            if (GUI.Button(new Rect(bx, by, bw, bh), "Buzina", _btnStyle))
-                Honk();
-            by -= bh + margin;
-            Color oldBg = GUI.backgroundColor;
-            GUI.backgroundColor = new Color(0.85f, 0.35f, 0.25f);
-            if (GUI.Button(new Rect(bx, by, bw, bh), "Sair do onibus",
-                           _btnStyle))
-                ExitBus();
-            GUI.backgroundColor = oldBg;
         }
 
         /// <summary>Painel vivo da cabine (v0.8, régua do simulador
@@ -573,83 +580,45 @@ namespace GemeoDigital
         private void DrawLiveDashboard(float s, float kmh, string gear)
         {
             float rpm = 650f + Mathf.Clamp01(kmh / 80f) * 1650f +
-                        Mathf.Abs(TouchThrottle) * 350f;
+                        (Input.GetKey(KeyCode.W) ? 350f : 0f);
             float temp = 82f + Mathf.Clamp01(kmh / 80f) * 14f;
-            float w = 430f * s, h = 86f * s;
+            float w = 430f * s, h = 92f * s;
             var rect = new Rect(Screen.width / 2f - w / 2f,
-                                Screen.height - 118f * s - h - 8f * s,
+                                Screen.height - 140f * s - h - 8f * s,
                                 w, h);
-            GUI.DrawTexture(rect, _panelTex);
-            string line1 = string.Format(
-                "RPM {0:0}   Marcha {1}   {2:0} km/h",
-                rpm, gear, kmh);
-            string line2 = string.Format(
-                "Combustivel {0:0}%   Temp {1:0}C   Odometro {2:0.0} km{3}",
-                _fuel * 100f, temp, _odometerKm,
-                _door01 > 0.25f ? "   PORTA" : "");
-            GUI.Label(new Rect(rect.x, rect.y + 6f * s, w, 34f * s),
-                      line1, _smallStyle);
-            GUI.Label(new Rect(rect.x, rect.y + 40f * s, w, 34f * s),
-                      line2, _smallStyle);
-            // barra de combustível
-            var barBg = new Rect(rect.x + 18f * s, rect.y + h - 14f * s,
-                                 w - 36f * s, 7f * s);
-            GUI.DrawTexture(barBg, _panelTex);
-            Color old = GUI.color;
-            GUI.color = _fuel < 0.18f
-                ? new Color(1f, 0.35f, 0.25f)
-                : new Color(0.35f, 0.95f, 0.45f);
-            GUI.DrawTexture(new Rect(barBg.x, barBg.y,
-                                     barBg.width * _fuel, barBg.height),
-                            Texture2D.whiteTexture);
-            GUI.color = old;
-        }
-
-        /// <summary>Arrastar o volante gira a direção, como nos
-        /// simuladores de ônibus do celular.</summary>
-        private void HandleWheelTouch(Vector2 centerGui, float radius)
-        {
-            TouchSteer = 0f;
-            // Toque usa origem embaixo; GUI usa origem no topo.
-            Vector2 centerTouch = new Vector2(centerGui.x,
-                                              Screen.height - centerGui.y);
-            for (int i = 0; i < Input.touchCount; i++)
+            UiTheme.DrawPanel(rect);
+            // Texto do painel a 10 Hz (25/12/2026): string.Format
+            // 2x por OnGUI (layout+repaint) alocava sem mudar o
+            // numero que o olho le.
+            if (_dashLine1 == null || Time.time >= _dashNextTime)
             {
-                Touch touch = Input.GetTouch(i);
-                if (touch.phase == TouchPhase.Began &&
-                    _wheelTouchId == -1 &&
-                    Vector2.Distance(touch.position, centerTouch) < radius * 1.25f)
-                {
-                    _wheelTouchId = touch.fingerId;
-                    _lastWheelAngle = AngleOf(touch.position - centerTouch);
-                }
-                else if (touch.fingerId == _wheelTouchId)
-                {
-                    if (touch.phase == TouchPhase.Moved ||
-                        touch.phase == TouchPhase.Stationary)
-                    {
-                        float ang = AngleOf(touch.position - centerTouch);
-                        float delta = Mathf.DeltaAngle(_lastWheelAngle, ang);
-                        _lastWheelAngle = ang;
-                        // Girar o dedo no sentido horário = virar à direita
-                        _steerTarget = Mathf.Clamp(
-                            _steerTarget - delta / 115f, -1f, 1f);
-                        TouchSteer = _steerTarget;
-                    }
-                    else if (touch.phase == TouchPhase.Ended ||
-                             touch.phase == TouchPhase.Canceled)
-                    {
-                        _wheelTouchId = -1;
-                    }
-                }
+                _dashNextTime = Time.time + 0.1f;
+                _dashLine1 = string.Format(
+                    "RPM {0:0}    Marcha {1}    {2:0} km/h",
+                    rpm, gear, kmh);
+                _dashLine2 = string.Format(
+                    "Combustível {0:0}%    Temp {1:0}°C    Odômetro {2:0.0} km{3}",
+                    _fuel * 100f, temp, _odometerKm,
+                    _door01 > 0.25f ? "    PORTA" : "");
             }
-            WheelDragging = _wheelTouchId != -1;
-            if (WheelDragging) TouchSteer = _steerTarget;
+            string line1 = _dashLine1;
+            string line2 = _dashLine2;
+            GUI.Label(new Rect(rect.x, rect.y + 6f * s, w, 26f * s),
+                      line1, _dashLabelStyle);
+            // medidor de RPM (âmbar perto do limite)
+            float rpm01 = Mathf.Clamp01((rpm - 650f) / 2350f);
+            UiTheme.DrawMeter(
+                new Rect(rect.x + 18f * s, rect.y + 36f * s,
+                         w - 36f * s, 7f * s),
+                rpm01, rpm01 > 0.8f ? UiTheme.Danger : UiTheme.Amber);
+            GUI.Label(new Rect(rect.x, rect.y + 46f * s, w, 26f * s),
+                      line2, _dashLabelStyle);
+            // barra de combustível
+            UiTheme.DrawMeter(
+                new Rect(rect.x + 18f * s, rect.y + h - 16f * s,
+                         w - 36f * s, 7f * s),
+                _fuel, _fuel < 0.18f ? UiTheme.Danger : UiTheme.Accent);
         }
 
-        private static float AngleOf(Vector2 v)
-        {
-            return Mathf.Atan2(v.y, v.x) * Mathf.Rad2Deg;
-        }
     }
 }

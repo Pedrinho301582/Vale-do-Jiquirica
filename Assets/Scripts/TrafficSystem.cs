@@ -10,8 +10,7 @@ namespace GemeoDigital
     /// com velocidade conforme o tipo de via, e viram nos cruzamentos
     /// escolhendo uma rua conectada. Sem física pesada (só matemática),
     /// quantidade moderada e meshes compartilhadas = roda bem no celular.
-    /// Inclui o carro estilo Street View circulando pela cidade,
-    /// motos com piloto e o ônibus escolar amarelo da prefeitura
+    /// Inclui motos com piloto e o ônibus escolar amarelo da prefeitura
     /// (v0.4): ele prefere rotas que passam perto das escolas reais
     /// do OpenStreetMap (ou dos lugares nomeados/centro quando a
     /// cidade não tem escola no OSM — em Mutuípe entram as três
@@ -22,11 +21,16 @@ namespace GemeoDigital
     /// catraca) circula SEMPRE, inclusive no modo Leve do celular
     /// (antes ele só entrava com CarCount >= 20 e no Leve, com 12,
     /// nenhum ônibus urbano aparecia). Ele é extra, fora da
-    /// contagem de carros como o escolar: 1 no Leve/Normal, 2 na
-    /// Alta. Segue uma rota de pontos simples (lugares nomeados
-    /// da cidade, ou o centro), para ~5 s em cada ponto com a
-    /// seta direita piscando e a porta dupla abrindo, sem luz
-    /// âmbar (essa é só do escolar).
+    /// contagem de carros como o escolar. Segue uma rota de
+    /// pontos simples (lugares nomeados da cidade, ou o centro),
+    /// para ~5 s em cada ponto com a seta direita piscando e a
+    /// porta dupla abrindo, sem luz âmbar (essa é só do escolar).
+    /// 24/12: quatro silhuetas de micro-ônibus definidas pelo
+    /// João (escolar grande amarelo + urbano arredondado,
+    /// compacto e inclinado), modeladas pelo formato com nomes
+    /// genéricos e emblema próprio, sem marca escrita. Na Alta
+    /// os três urbanos circulam juntos; no Leve/Normal vão dois,
+    /// girando a silhueta que fica de fora conforme a cidade.
     /// </summary>
     public class TrafficSystem : MonoBehaviour
     {
@@ -47,6 +51,7 @@ namespace GemeoDigital
         private class Agent
         {
             public GameObject Car;
+            public Transform CarTransform; // cache (25/12/2026)
             public CarVisual Visual;
             public Node From;
             public Node To;
@@ -55,7 +60,6 @@ namespace GemeoDigital
             public float CruiseSpeed;    // m/s desejada
             public float WheelSpin;
             public float Steer;
-            public bool IsStreetView;
             public bool IsSchoolBus;
             public bool IsUrbanBus;
             public bool IsMotorcycle;
@@ -89,20 +93,25 @@ namespace GemeoDigital
         private Vector3 _cityCenter;
         private bool _running;
         private float _cullTimer; // 23/12: culling de distancia
+        // Grade dos estacionados (25/12/2026): antes cada um dos
+        // ate 53 agentes varria todos os estacionados da cidade a
+        // cada frame. Celula de 40 m, consulta 3x3 (alcance 30 m).
+        private readonly Dictionary<long, List<ParkedCarInfo>>
+            _parkedGrid = new Dictionary<long, List<ParkedCarInfo>>();
+        private List<ParkedCarInfo> _parkedSource;
         private string _cityName = "Mutuípe";
         private readonly List<StopPoint> _schoolStops = new List<StopPoint>();
         private readonly List<StopPoint> _urbanStops = new List<StopPoint>();
 
-        /// <summary>Carros comuns ativos (+1 do Street View; os
-        /// ônibus escolar e urbano são extras, fora desta contagem).
+        /// <summary>Carros comuns ativos (os ônibus escolar e urbano
+        /// são extras, fora desta contagem).
         /// No celular (qualidade Leve) o Bootstrap reduz para 12.</summary>
         public int CarCount = 26;
         /// <summary>Ônibus urbanos circulando. 0 = automático pelo
-        /// CarCount (1 no Leve/Normal, 2 na Alta, CarCount >= 30);
-        /// valor positivo força a quantidade (máx. 2).</summary>
+        /// CarCount (2 no Leve/Normal, 3 na Alta, CarCount >= 30,
+        /// um de cada silhueta urbana); valor positivo força a
+        /// quantidade (máx. 3).</summary>
         public int UrbanBusCount = 0;
-        public Vector3 StreetViewCarPosition { get; private set; }
-        public bool HasStreetViewCar { get; private set; }
         public Vector3 SchoolBusPosition { get; private set; }
         public bool HasSchoolBus { get; private set; }
         public bool SchoolBusStopped { get; private set; }
@@ -158,24 +167,39 @@ namespace GemeoDigital
             {
                 CarType type = mix[i % mix.Length];
                 SpawnAgent(type, rng.Next(0, CarFactory.PaintColors.Length),
-                           false, new System.Random(rng.Next()));
+                           new System.Random(rng.Next()));
             }
-            // O carro com a câmera 360° no teto
-            SpawnAgent(CarType.Sedan, 0, true, new System.Random(777));
             // Ônibus escolar da prefeitura (extra, fora da contagem)
             int buses = (int)Mathf.Clamp(schoolBusCount, 0, 2);
             for (int i = 0; i < buses; i++)
-                SpawnAgent(CarType.SchoolBus, 0, false,
+                SpawnAgent(CarType.SchoolBus, 0,
                            new System.Random(2026 + i * 17));
-            // Ônibus urbano da linha do Vale (extra, fora da
-            // contagem): circula sempre, também no Leve do celular.
-            // Branco com faixa azul; o segundo, azul claro.
+            // Micro-ônibus urbanos da linha do Vale (extras, fora
+            // da contagem): circulam sempre, também no Leve do
+            // celular. Na Alta vão as três silhuetas urbanas
+            // (arredondado branco, compacto azul claro, inclinado
+            // azul vivo); no Leve/Normal vão duas, e a que fica de
+            // fora gira conforme a cidade, para todas aparecerem
+            // pelo Vale sem pesar no Moto G60.
             int urbanBuses = UrbanBusCount > 0
-                ? (int)Mathf.Clamp(UrbanBusCount, 1, 2)
-                : CarCount >= 30 ? 2 : 1;
+                ? (int)Mathf.Clamp(UrbanBusCount, 1, 3)
+                : CarCount >= 30 ? 3 : 2;
+            BusVariant[] urbanVariants =
+            {
+                BusVariant.UrbanoArredondado,
+                BusVariant.UrbanoCompacto,
+                BusVariant.UrbanoInclinado
+            };
+            int[] urbanColors = { 0, 9, 5 };
+            int variantOffset = urbanBuses >= 3 ? 0
+                : Mathf.Abs(_cityName.GetHashCode()) % 3;
             for (int i = 0; i < urbanBuses; i++)
-                SpawnAgent(CarType.Bus, i == 0 ? 0 : 9, false,
-                           new System.Random(1989 + i * 31));
+            {
+                int v = (variantOffset + i) % 3;
+                SpawnAgent(CarType.Bus, urbanColors[v],
+                           new System.Random(1989 + v * 31),
+                           urbanVariants[v]);
+            }
             _running = true;
         }
 
@@ -189,7 +213,6 @@ namespace GemeoDigital
             _schoolStops.Clear();
             _urbanStops.Clear();
             _running = false;
-            HasStreetViewCar = false;
             HasSchoolBus = false;
             SchoolBusStopped = false;
             SchoolBusStopName = "";
@@ -330,24 +353,27 @@ namespace GemeoDigital
 
         // ---------------- agentes ----------------
 
-        private void SpawnAgent(CarType type, int colorIndex, bool streetView,
-                                System.Random rng)
+        private void SpawnAgent(CarType type, int colorIndex,
+                                System.Random rng,
+                                BusVariant variant =
+                                    BusVariant.UrbanoArredondado)
         {
             GameObject car;
             if (type == CarType.SchoolBus)
                 car = CarFactory.CreateSchoolBus(_cityName);
             else if (type == CarType.Bus)
-                car = CarFactory.CreateUrbanBus(_cityName, colorIndex);
+                car = CarFactory.CreateUrbanBus(_cityName, colorIndex,
+                                                variant);
             else if (type == CarType.Motorcycle)
                 car = CarFactory.CreateMotorcycle(colorIndex);
             else
-                car = CarFactory.CreateCar(type, colorIndex, streetView);
+                car = CarFactory.CreateCar(type, colorIndex);
             car.transform.SetParent(transform, false);
             var agent = new Agent
             {
                 Car = car,
+                CarTransform = car.transform,
                 Visual = car.GetComponent<CarVisual>(),
-                IsStreetView = streetView,
                 IsSchoolBus = type == CarType.SchoolBus,
                 IsUrbanBus = type == CarType.Bus,
                 IsMotorcycle = type == CarType.Motorcycle,
@@ -373,10 +399,14 @@ namespace GemeoDigital
                     agent.HalfLength = 1.03f; agent.HalfWidth = 0.34f;
                     break;
                 case CarType.SchoolBus:
-                    agent.HalfLength = 4.80f; agent.HalfWidth = 1.23f;
+                    agent.HalfLength = 4.75f; agent.HalfWidth = 1.23f;
                     break;
                 case CarType.Bus:
-                    agent.HalfLength = 5.25f; agent.HalfWidth = 1.25f;
+                    // Medida real de cada silhueta (folga de
+                    // frenagem e desvio de estacionado).
+                    CarVisual busVisual = car.GetComponent<CarVisual>();
+                    agent.HalfLength = busVisual.LengthMeters * 0.5f;
+                    agent.HalfWidth = busVisual.WidthMeters * 0.5f;
                     break;
                 default: // Hatch
                     agent.HalfLength = 2.01f; agent.HalfWidth = 0.87f;
@@ -407,7 +437,6 @@ namespace GemeoDigital
                 PlaceOnRandomEdge(agent, _cityCenter, 900f);
             }
             _agents.Add(agent);
-            if (streetView) HasStreetViewCar = true;
         }
 
         /// <summary>Coloca o carro numa rua aleatória perto de um ponto.</summary>
@@ -454,7 +483,6 @@ namespace GemeoDigital
             kmh *= variation;
             // Tetos DEPOIS da variação (antes o escolar chegava a
             // 39 e a moto a 60 km/h na rua residencial).
-            if (agent.IsStreetView) kmh = Mathf.Min(kmh, 30f); // ele vai devagar, fotografando
             if (agent.IsSchoolBus) kmh = Mathf.Min(kmh, 34f); // ônibus escolar, sem pressa
             if (agent.IsUrbanBus) kmh = Mathf.Min(kmh, 36f); // urbano: ritmo de linha
             if (agent.IsMotorcycle) kmh = Mathf.Min(kmh, 52f);
@@ -470,6 +498,31 @@ namespace GemeoDigital
             Vector3 right = new Vector3(dir.z, 0f, -dir.x);
             float offset = Mathf.Min(CityBuilder.RoadWidth(roadType) * 0.25f, 2.2f);
             return from + right * offset;
+        }
+
+        private void EnsureParkedGrid()
+        {
+            List<ParkedCarInfo> src = CityBuilder.ParkedCars;
+            if (src == _parkedSource) return;
+            _parkedSource = src;
+            _parkedGrid.Clear();
+            if (src == null) return;
+            foreach (ParkedCarInfo parked in src)
+            {
+                long key = ((long)(Mathf.FloorToInt(
+                                   parked.Position.x / 40f) +
+                                   100000) << 32) |
+                           (uint)(Mathf.FloorToInt(
+                                   parked.Position.z / 40f) +
+                                  100000);
+                List<ParkedCarInfo> cell;
+                if (!_parkedGrid.TryGetValue(key, out cell))
+                {
+                    cell = new List<ParkedCarInfo>();
+                    _parkedGrid[key] = cell;
+                }
+                cell.Add(parked);
+            }
         }
 
         private void Update()
@@ -490,8 +543,8 @@ namespace GemeoDigital
                 foreach (Agent a in _agents)
                 {
                     if (a.Car == null) continue;
-                    float dx = a.Car.transform.position.x - playerPos.x;
-                    float dz = a.Car.transform.position.z - playerPos.z;
+                    float dx = a.CarTransform.position.x - playerPos.x;
+                    float dz = a.CarTransform.position.z - playerPos.z;
                     bool show = dx * dx + dz * dz < 800f * 800f;
                     if (a.Car.activeSelf != show) a.Car.SetActive(show);
                 }
@@ -503,8 +556,10 @@ namespace GemeoDigital
 
                 // Se ficou muito longe do jogador, renasce perto dele
                 // (mantém o tráfego sempre ao redor, sem gastar CPU à toa).
-                float distPlayer = Vector3.Distance(agent.Car.transform.position, playerPos);
-                if (distPlayer > 1300f)
+                Vector3 agentPos0 = agent.CarTransform.position;
+                float pdx = agentPos0.x - playerPos.x;
+                float pdz = agentPos0.z - playerPos.z;
+                if (pdx * pdx + pdz * pdz > 1300f * 1300f)
                 {
                     agent.StoppedAtStop = false;
                     agent.DoorOpen01 = 0f;
@@ -534,7 +589,7 @@ namespace GemeoDigital
                          RightOffset(agent.From.Position, agent.To.Position, agent.RoadType) -
                          travelRight * agent.LateralShift;
 
-                Vector3 pos = agent.Car.transform.position;
+                Vector3 pos = agent.CarTransform.position;
                 Vector3 toTarget = target - pos; toTarget.y = 0f;
                 float dist = toTarget.magnitude;
                 float targetY = TerrainHeight.Sample(target.x, target.z) + 0.08f;
@@ -609,17 +664,17 @@ namespace GemeoDigital
                 float desired = agent.CruiseSpeed;
                 float comfyDecel = isBus ? 2.2f
                                  : agent.IsMotorcycle ? 3.5f : 3.2f;
-                Vector3 fwd = agent.Car.transform.forward;
+                Vector3 fwd = agent.CarTransform.forward;
                 fwd.y = 0f; fwd.Normalize();
                 Vector3 rightV = new Vector3(fwd.z, 0f, -fwd.x);
                 foreach (Agent other in _agents)
                 {
                     if (other == agent) continue;
-                    Vector3 diff = other.Car.transform.position - pos;
+                    Vector3 diff = other.CarTransform.position - pos;
                     float ahead = Vector3.Dot(diff, fwd);
                     if (ahead <= 0f || ahead > 34f) continue;
                     float side = Mathf.Abs(Vector3.Dot(diff, rightV));
-                    Vector3 otherFwd = other.Car.transform.forward;
+                    Vector3 otherFwd = other.CarTransform.forward;
                     otherFwd.y = 0f;
                     float align = otherFwd.sqrMagnitude > 0.01f
                         ? Vector3.Dot(fwd, otherFwd.normalized) : 0f;
@@ -655,7 +710,8 @@ namespace GemeoDigital
                         busFwd.y = 0f;
                         float align = busFwd.sqrMagnitude > 0.01f
                             ? Vector3.Dot(fwd, busFwd.normalized) : 0f;
-                        float gap = ahead - agent.HalfLength - 5.25f;
+                        float gap = ahead - agent.HalfLength -
+                                    DriveSystem.BusHalfLength;
                         if (gap < 26f)
                         {
                             float busAlong = align > 0.5f
@@ -686,17 +742,30 @@ namespace GemeoDigital
                 // e passa devagar, como em rua estreita de verdade
                 // (antes atravessava o estacionado).
                 float targetShift = 0f;
-                foreach (ParkedCarInfo parked in CityBuilder.ParkedCars)
+                EnsureParkedGrid();
+                int pcx = Mathf.FloorToInt(pos.x / 40f);
+                int pcz = Mathf.FloorToInt(pos.z / 40f);
+                for (int gx = pcx - 1; gx <= pcx + 1; gx++)
+                for (int gz = pcz - 1; gz <= pcz + 1; gz++)
                 {
-                    Vector3 diff = parked.Position - pos;
-                    float ahead = Vector3.Dot(diff, fwd);
-                    if (ahead < -parked.HalfLength - 1f ||
-                        ahead > 30f) continue;
-                    float side = Vector3.Dot(diff, rightV);
-                    if (side < 0.2f || side > 3.2f) continue;
-                    float innerEdge = side - parked.HalfWidth;
-                    float need = agent.HalfWidth + 0.18f - innerEdge;
-                    if (need > targetShift) targetShift = need;
+                    List<ParkedCarInfo> cell;
+                    if (!_parkedGrid.TryGetValue(
+                            ((long)(gx + 100000) << 32) |
+                            (uint)(gz + 100000), out cell))
+                        continue;
+                    foreach (ParkedCarInfo parked in cell)
+                    {
+                        Vector3 diff = parked.Position - pos;
+                        float ahead = Vector3.Dot(diff, fwd);
+                        if (ahead < -parked.HalfLength - 1f ||
+                            ahead > 30f) continue;
+                        float side = Vector3.Dot(diff, rightV);
+                        if (side < 0.2f || side > 3.2f) continue;
+                        float innerEdge = side - parked.HalfWidth;
+                        float need = agent.HalfWidth + 0.18f -
+                                     innerEdge;
+                        if (need > targetShift) targetShift = need;
+                    }
                 }
                 targetShift = Mathf.Clamp(targetShift, 0f, 1.65f);
                 agent.LateralShift = Mathf.MoveTowards(
@@ -710,7 +779,7 @@ namespace GemeoDigital
                 // parando antes da linha de retenção do cruzamento.
                 SignalState signalState;
                 float signalDist;
-                if (CityLife.TryGetSignalAhead(pos, agent.Car.transform.forward,
+                if (CityLife.TryGetSignalAhead(pos, fwd,
                                                30f, out signalState,
                                                out signalDist) &&
                     signalState != SignalState.Green)
@@ -792,7 +861,7 @@ namespace GemeoDigital
                     float groundY = TerrainHeight.Sample(newPos.x, newPos.z) + 0.08f;
                     newPos.y = Mathf.Lerp(pos.y, groundY,
                                           Mathf.Clamp01(dt * 6f));
-                    agent.Car.transform.position = newPos;
+                    agent.CarTransform.position = newPos;
                     Vector3 lookDir = dir + Vector3.up * Mathf.Clamp(
                         (targetY - newPos.y) / Mathf.Max(dist, 4f),
                         -0.35f, 0.35f);
@@ -806,25 +875,23 @@ namespace GemeoDigital
                         look = look * Quaternion.Euler(0f, 0f, lean);
                     }
                     float turnRate = agent.Speed > 1f ? 2.2f : 0.8f;
-                    agent.Car.transform.rotation = Quaternion.Slerp(
-                        agent.Car.transform.rotation, look, dt * turnRate);
+                    agent.CarTransform.rotation = Quaternion.Slerp(
+                        agent.CarTransform.rotation, look, dt * turnRate);
 
                     // Rodas giram; dianteiras esterçam conforme a curva
                     agent.WheelSpin += agent.Speed * dt / agent.Visual.WheelRadius
                                        * Mathf.Rad2Deg;
                     float headingError = Vector3.SignedAngle(
-                        agent.Car.transform.forward, dir, Vector3.up);
+                        agent.CarTransform.forward, dir, Vector3.up);
                     agent.Steer = Mathf.Lerp(agent.Steer,
                         Mathf.Clamp(headingError, -32f, 32f), dt * 5f);
                     UpdateWheels(agent);
                 }
 
-                if (agent.IsStreetView)
-                    StreetViewCarPosition = agent.Car.transform.position;
                 if (agent.IsSchoolBus)
-                    SchoolBusPosition = agent.Car.transform.position;
+                    SchoolBusPosition = agent.CarTransform.position;
                 if (agent.IsUrbanBus)
-                    UrbanBusPosition = agent.Car.transform.position;
+                    UrbanBusPosition = agent.CarTransform.position;
             }
         }
 
@@ -875,8 +942,6 @@ namespace GemeoDigital
                 float roadBonus = RoadRank(edge.RoadType) * 0.35f;
                 float score = straightness * 1.4f + roadBonus
                               + (float)agent.Rng.NextDouble() * 1.1f;
-                if (agent.IsStreetView && !string.IsNullOrEmpty(edge.RoadName))
-                    score += 0.5f; // prefere ruas com nome (principais)
                 if (agent.IsSchoolBus || agent.IsUrbanBus)
                 {
                     // Rota do ônibus: prefere seguir em direção à

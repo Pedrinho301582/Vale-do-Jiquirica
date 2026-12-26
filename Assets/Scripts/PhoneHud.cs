@@ -7,14 +7,19 @@ namespace GemeoDigital
 {
     /// <summary>
     /// Celular dentro do jogo (v0.5), desenhado com OnGUI como o HUD.
-    /// Abre pelo botão "Celular" ou tecla C; o jogo continua rodando
-    /// atrás (não trava). Apps próprios, sem marcas reais:
+    /// Abre e fecha pela tecla F2 (sem botões na tela); o jogo continua rodando
+    /// atrás (não trava). Aparelho realista no formato/clima dos
+    /// celulares da rua — moldura fina, câmera de furo, brilho de
+    /// vidro, barra de status, papel de parede do vale e conjunto
+    /// de câmeras traseiras no app Câmera — com marca própria
+    /// genérica do Vale (VALE), sem nome/logo de marca de terceiro
+    /// nem sistema idêntico. Apps próprios, sem marcas reais:
     /// Mapa (ruas reais do OSM da cidade atual + sua posição),
     /// Câmera (foto de verdade salva na pasta do jogo), Mensagens
-    /// (avisos do carro 360°, do ônibus escolar e das cidades),
+    /// (avisos do ônibus escolar e das cidades),
     /// Relógio/Clima (hora real da Bahia), Rádio (estações fictícias
     /// locais com música gerada em código), Cidades (agenda das
-    /// cinco cidades com botão "ir") e Ajustes (qualidade/voar).
+    /// cinco cidades com botão "ir") e Ajustes (qualidade).
     /// Botões grandes para toque; também funciona com mouse/teclado.
     /// </summary>
     public class PhoneHud : MonoBehaviour
@@ -36,9 +41,7 @@ namespace GemeoDigital
         private string _toastText = "";
         private float _toastUntil;
         private int _announcedCity = -1;
-        private bool _wasStreetViewNear;
         private bool _wasSchoolBusNear;
-        private float _streetViewMsgCooldown;
         private float _schoolBusMsgCooldown;
         private int _lastSchoolStopCounter;
         private bool _christmasAnnounced;
@@ -65,8 +68,9 @@ namespace GemeoDigital
         }
         private static readonly Station[] Stations =
         {
-            new Station { Name = "Rádio Vale FM", Freq = "96,1",
-                Desc = "Forró e piseiro instrumental do Vale (fictícia)",
+            new Station { Name = "Rádio Vale FM", Freq = "96,5",
+                Desc = "A emissora do Vale: forró, seresta e estrada " +
+                       "o dia todo (própria do jogo)",
                 BaseFreq = 220f, NoteDur = 0.24f, Seed = 11 },
             new Station { Name = "Jiquiriçá AM", Freq = "720",
                 Desc = "Moda de viola e conversa da roça (fictícia)",
@@ -81,17 +85,23 @@ namespace GemeoDigital
         private int _stationIndex;
         private AudioSource _radioSource;
         private AudioClip _radioClip;
+        // Grade longa da emissora própria 96,5 do pacote da cidade:
+        // playlist de programas de 600 s em streaming sob demanda.
+        private bool _radioOn;
+        private bool _radioPackMode;
+        private bool _radioLoading;
+        private int _radioPackIndex;
         private int _radioClipStation = -1;
         private float _radioVolume = 0.35f;
 
         // Estilos/texturas
-        private GUIStyle _title, _big, _label, _small, _button, _appLabel,
+        private GUIStyle _title, _big, _small, _button, _appLabel,
                          _msgSender, _msgText, _center, _centerSmall, _toast,
-                         _status, _statusCenter;
+                         _status, _statusCenter, _buttonAccent, _buttonGhost,
+                         _iconStyle;
         private float _styleScale = -1f;
         private Texture2D _texFrame, _texScreen, _texWhite, _texTeal,
-                          _texDark, _texGray, _texLight, _texCircle,
-                          _texToast;
+                          _texDark, _texGray, _texLight, _texCircle;
 
         private void Awake()
         {
@@ -154,11 +164,27 @@ namespace GemeoDigital
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.C))
+            if (Input.GetKeyDown(KeyCode.F9))
+            {
+                // F9: rádio do Vale no dial 96,5, de qualquer lugar
+                _stationIndex = 0;
+                ToggleRadio();
+            }
+            if (Input.GetKeyDown(KeyCode.F2))
                 SetOpen(!IsOpen);
             else if (IsOpen && Input.GetKeyDown(KeyCode.Escape))
                 SetOpen(false);
             PollGameMessages();
+            // Programa da grade 96,5 terminou: avança para o
+            // próximo da playlist da cidade (streaming sob demanda).
+            if (_radioOn && _radioPackMode && !_radioLoading &&
+                _stationIndex == 0 && _radioSource != null &&
+                _radioSource.clip != null && !_radioSource.isPlaying)
+            {
+                _radioPackIndex = (_radioPackIndex + 1) %
+                                  PacotesCidade.RadioCount;
+                StartCoroutine(PlayPackRadio(_radioPackIndex));
+            }
         }
 
         // ---------------- mensagens do jogo ----------------
@@ -188,10 +214,10 @@ namespace GemeoDigital
         {
             Bootstrap boot = Bootstrap.Instance;
             if (boot == null || boot.Player == null) return;
-            _streetViewMsgCooldown -= Time.deltaTime;
             _schoolBusMsgCooldown -= Time.deltaTime;
 
-            if (!boot.IsLoading && _announcedCity != boot.CurrentCityIndex)
+            if (!boot.IsLoading && boot.InCityArea &&
+                _announcedCity != boot.CurrentCityIndex)
             {
                 bool first = _announcedCity < 0;
                 _announcedCity = boot.CurrentCityIndex;
@@ -215,16 +241,6 @@ namespace GemeoDigital
                         "perto da praça. Feliz Natal!", true);
                 }
             }
-
-            if (boot.StreetViewCarNearby && !_wasStreetViewNear &&
-                _streetViewMsgCooldown <= 0f)
-            {
-                _streetViewMsgCooldown = 150f;
-                AddMessage("Carro 360°",
-                    "Estou passando pertinho de você fotografando as " +
-                    "ruas. Acene para aparecer no mapa!", true);
-            }
-            _wasStreetViewNear = boot.StreetViewCarNearby;
 
             if (boot.SchoolBusNearby && !_wasSchoolBusNear &&
                 _schoolBusMsgCooldown <= 0f)
@@ -257,74 +273,47 @@ namespace GemeoDigital
             float s = Hud.UiScale;
             if (_title != null && Mathf.Abs(_styleScale - s) < 0.02f) return;
             _styleScale = s;
-            _title = new GUIStyle(GUI.skin.label)
+            // Tema escuro moderno (UiTheme): tela verde-ardósia,
+            // texto branco, acento verde/âmbar do vale.
+            _title = UiTheme.Label(s, 21, UiTheme.TextMain, true,
+                                   TextAnchor.MiddleCenter);
+            _big = UiTheme.Label(s, 46, UiTheme.TextMain, true,
+                                 TextAnchor.MiddleCenter);
+            _small = UiTheme.Label(s, 13, UiTheme.TextFaint, false,
+                                   TextAnchor.UpperLeft, true);
+            _center = UiTheme.Label(s, 16, UiTheme.TextMuted, false,
+                                    TextAnchor.MiddleCenter, true);
+            _status = UiTheme.Label(s, 15, UiTheme.TextMain, true);
+            _statusCenter = UiTheme.Label(s, 15, UiTheme.TextMain, true,
+                                          TextAnchor.MiddleCenter);
+            _toast = UiTheme.Label(s, 15, UiTheme.TextMain, false,
+                                   TextAnchor.MiddleCenter, true);
+            _centerSmall = UiTheme.Label(s, 13, UiTheme.TextFaint, false,
+                                         TextAnchor.MiddleCenter, true);
+            _button = UiTheme.Button(s, UiTheme.Btn.Normal, 16);
+            _buttonAccent = UiTheme.Button(s, UiTheme.Btn.Accent, 16);
+            _buttonGhost = UiTheme.Button(s, UiTheme.Btn.Ghost, 15);
+            _iconStyle = new GUIStyle(GUI.skin.button)
             {
-                fontSize = Mathf.RoundToInt(21f * s), fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = new Color(0.10f, 0.16f, 0.22f) },
+                border = new RectOffset(18, 18, 18, 18),
             };
-            _big = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(44f * s), fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = new Color(0.08f, 0.20f, 0.30f) },
-            };
-            _label = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(16f * s), wordWrap = true,
-                normal = { textColor = new Color(0.12f, 0.16f, 0.20f) },
-            };
-            _small = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(13f * s), wordWrap = true,
-                normal = { textColor = new Color(0.32f, 0.38f, 0.44f) },
-            };
-            _center = new GUIStyle(_label) { alignment = TextAnchor.MiddleCenter };
-            _status = new GUIStyle(_label)
-            {
-                fontStyle = FontStyle.Bold,
-                normal = { textColor = Color.white },
-                fontSize = Mathf.RoundToInt(15f * s),
-            };
-            _statusCenter = new GUIStyle(_status)
-            { alignment = TextAnchor.MiddleCenter };
-            _toast = new GUIStyle(_center)
-            {
-                normal = { textColor = Color.white },
-                fontSize = Mathf.RoundToInt(15f * s),
-            };
-            _centerSmall = new GUIStyle(_small) { alignment = TextAnchor.MiddleCenter };
-            _button = new GUIStyle(GUI.skin.button)
-            {
-                fontSize = Mathf.RoundToInt(16f * s), fontStyle = FontStyle.Bold,
-                wordWrap = true,
-            };
-            _appLabel = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(14f * s), fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = new Color(0.10f, 0.16f, 0.22f) },
-            };
-            _msgSender = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(14f * s), fontStyle = FontStyle.Bold,
-                normal = { textColor = new Color(0.05f, 0.38f, 0.55f) },
-            };
-            _msgText = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(15f * s), wordWrap = true,
-                normal = { textColor = new Color(0.12f, 0.16f, 0.20f) },
-            };
+            _iconStyle.normal.background = UiTheme.WhiteTex;
+            _iconStyle.hover.background = UiTheme.WhiteTex;
+            _iconStyle.active.background = UiTheme.WhiteTex;
+            _appLabel = UiTheme.Label(s, 14, UiTheme.TextMain, true,
+                                      TextAnchor.MiddleCenter);
+            _msgSender = UiTheme.Label(s, 14, UiTheme.Accent, true);
+            _msgText = UiTheme.Label(s, 15, UiTheme.TextMain, false,
+                                     TextAnchor.UpperLeft, true);
             if (_texFrame == null)
             {
-                _texFrame = Solid(new Color(0.07f, 0.08f, 0.10f));
-                _texScreen = Solid(new Color(0.93f, 0.96f, 0.98f));
+                _texFrame = UiTheme.FrameTex;
+                _texScreen = UiTheme.ScreenTex;
                 _texWhite = Solid(Color.white);
-                _texTeal = Solid(new Color(0.05f, 0.45f, 0.55f));
-                _texDark = Solid(new Color(0.12f, 0.16f, 0.22f));
-                _texGray = Solid(new Color(0.55f, 0.60f, 0.65f));
-                _texLight = Solid(new Color(0.84f, 0.89f, 0.92f));
-                _texToast = Solid(new Color(0f, 0f, 0f, 0.62f));
+                _texTeal = Solid(new Color(0.10f, 0.55f, 0.40f));
+                _texDark = Solid(new Color(0.05f, 0.09f, 0.10f));
+                _texGray = Solid(new Color(0.55f, 0.62f, 0.60f));
+                _texLight = UiTheme.CardTex;
                 _texCircle = MakeCircle();
             }
         }
@@ -368,15 +357,48 @@ namespace GemeoDigital
             }
 
             Rect phone = PhoneRect();
-            GUI.DrawTexture(phone, _texFrame);
-            Rect screen = new Rect(phone.x + 10f * s, phone.y + 10f * s,
-                                   phone.width - 20f * s,
-                                   phone.height - 20f * s);
-            GUI.DrawTexture(screen, _texScreen);
-            // câmera frontal (bolinha) no topo da moldura
-            GUI.DrawTexture(new Rect(phone.x + phone.width / 2f - 5f * s,
-                                     phone.y + 2f * s, 10f * s, 7f * s),
-                            _texGray);
+            // sombra + moldura arredondada de celular atual
+            UiTheme.DrawPill(new Rect(phone.x, phone.y + 6f * s,
+                                      phone.width, phone.height),
+                             new Color(0f, 0f, 0f, 0.40f));
+            GUI.DrawTexture(phone, _texFrame, ScaleMode.StretchToFill,
+                            true, 0f, Color.white, Vector4.zero,
+                            new Vector4(28f, 28f, 28f, 28f));
+            // Moldura fina, como aparelho atual da rua.
+            Rect screen = new Rect(phone.x + 6f * s, phone.y + 6f * s,
+                                   phone.width - 12f * s,
+                                   phone.height - 12f * s);
+            // Botões físicos na lateral do aparelho (volume/liga),
+            // desenhados na moldura — não são botões de tela do jogo.
+            UiTheme.DrawPill(new Rect(phone.x + phone.width - 2f * s,
+                                      phone.y + 120f * s, 4f * s, 64f * s),
+                             UiTheme.TextFaint);
+            UiTheme.DrawPill(new Rect(phone.x + phone.width - 2f * s,
+                                      phone.y + 196f * s, 4f * s, 40f * s),
+                             UiTheme.Amber);
+            GUI.DrawTexture(screen, _texScreen, ScaleMode.StretchToFill,
+                            true, 0f, Color.white, Vector4.zero,
+                            new Vector4(22f, 22f, 22f, 22f));
+            // Câmera de furo no topo da tela, com lente e brilho.
+            float hole = 15f * s;
+            var holeRect = new Rect(phone.x + phone.width / 2f - hole / 2f,
+                                    screen.y + 7f * s, hole, hole);
+            GUI.DrawTexture(holeRect, _texCircle, ScaleMode.StretchToFill,
+                            true, 0f, Color.black, Vector4.zero, Vector4.zero);
+            GUI.DrawTexture(new Rect(holeRect.x + 4f * s, holeRect.y + 4f * s,
+                                     7f * s, 7f * s),
+                            _texCircle, ScaleMode.StretchToFill, true, 0f,
+                            new Color(0.25f, 0.45f, 0.70f),
+                            Vector4.zero, Vector4.zero);
+            // Brilho diagonal de vidro sobre a tela.
+            UiTheme.DrawPill(new Rect(screen.x + screen.width * 0.62f,
+                                      screen.y + 10f * s, 26f * s,
+                                      screen.height * 0.42f),
+                             new Color(1f, 1f, 1f, 0.07f));
+            UiTheme.DrawPill(new Rect(screen.x + screen.width * 0.74f,
+                                      screen.y + 10f * s, 10f * s,
+                                      screen.height * 0.42f),
+                             new Color(1f, 1f, 1f, 0.05f));
 
             float statusH = 30f * s;
             DrawStatusBar(boot, new Rect(screen.x, screen.y, screen.width, statusH), s);
@@ -404,7 +426,8 @@ namespace GemeoDigital
             if (GUI.Button(new Rect(screen.x + (screen.width - barW) / 2f,
                                     screen.y + screen.height - 30f * s,
                                     barW, 24f * s),
-                           _app == App.Home ? "Fechar" : "Início", _button))
+                           _app == App.Home ? "Fechar" : "Início",
+                           _buttonGhost))
             {
                 if (_app == App.Home) SetOpen(false);
                 else _app = App.Home;
@@ -419,18 +442,17 @@ namespace GemeoDigital
             float h = 52f * s;
             var rect = new Rect((Screen.width - w) / 2f,
                                 Hud.TopBarHeightPx + 8f * s, w, h);
-            GUI.DrawTexture(rect, _texToast);
-            GUI.Label(new Rect(rect.x + 12f * s, rect.y + 4f * s,
+            UiTheme.DrawPanel(rect);
+            GUI.Label(new Rect(rect.x + 14f * s, rect.y + 4f * s,
                                rect.width - 24f * s, rect.height - 8f * s),
                       "Mensagem — " + _toastText, _toast);
         }
 
         private void DrawStatusBar(Bootstrap boot, Rect rect, float s)
         {
-            GUI.DrawTexture(rect, _texTeal);
-            GUI.Label(new Rect(rect.x + 12f * s, rect.y + 3f * s, 90f * s, rect.height),
+            GUI.Label(new Rect(rect.x + 14f * s, rect.y + 3f * s, 90f * s, rect.height),
                       boot.BahiaTimeText, _status);
-            GUI.Label(rect, boot.CurrentCityName, _statusCenter);
+            GUI.Label(rect, "VALE • " + boot.CurrentCityName, _statusCenter);
             // sinal + bateria (desenho simples)
             float bx = rect.x + rect.width - 86f * s;
             for (int i = 0; i < 4; i++)
@@ -439,21 +461,22 @@ namespace GemeoDigital
                                          5f * s, (5f + i * 4f) * s), _texWhite);
             GUI.DrawTexture(new Rect(rect.x + rect.width - 48f * s,
                                      rect.y + 8f * s, 34f * s, 14f * s), _texWhite);
-            GUI.DrawTexture(new Rect(rect.x + rect.width - 45f * s,
-                                     rect.y + 11f * s, 24f * s, 8f * s), _texTeal);
+            UiTheme.DrawPill(new Rect(rect.x + rect.width - 45f * s,
+                                      rect.y + 11f * s, 24f * s, 8f * s),
+                             UiTheme.Accent);
         }
 
         private Rect DrawAppHeader(Rect content, float s)
         {
             float h = 48f * s;
             if (GUI.Button(new Rect(content.x, content.y, 104f * s, h),
-                           "< Voltar", _button))
+                           "‹ Voltar", _buttonGhost))
                 _app = App.Home;
             GUI.Label(new Rect(content.x + 110f * s, content.y,
                                content.width - 220f * s, h),
                       AppTitle(_app), _title);
             if (GUI.Button(new Rect(content.x + content.width - 52f * s,
-                                    content.y, 52f * s, h), "X", _button))
+                                    content.y, 52f * s, h), "✕", _buttonGhost))
                 SetOpen(false);
             return new Rect(content.x, content.y + h + 8f * s, content.width,
                             content.height - h - 8f * s);
@@ -484,6 +507,20 @@ namespace GemeoDigital
 
         private void DrawHome(Bootstrap boot, Rect content, float s)
         {
+            // Papel de parede do vale: sol âmbar e morros verdes.
+            GUI.DrawTexture(new Rect(content.x + content.width - 74f * s,
+                                     content.y + 2f * s, 54f * s, 54f * s),
+                            _texCircle, ScaleMode.StretchToFill, true, 0f,
+                            new Color(0.98f, 0.66f, 0.12f, 0.55f),
+                            Vector4.zero, Vector4.zero);
+            UiTheme.DrawPill(new Rect(content.x - 30f * s,
+                                      content.y + 96f * s,
+                                      content.width * 0.75f, 44f * s),
+                             new Color(0.08f, 0.42f, 0.26f, 0.45f));
+            UiTheme.DrawPill(new Rect(content.x + content.width * 0.38f,
+                                      content.y + 108f * s,
+                                      content.width * 0.75f, 40f * s),
+                             new Color(0.05f, 0.32f, 0.20f, 0.45f));
             float y = content.y + 4f * s;
             GUI.Label(new Rect(content.x, y, content.width, 30f * s),
                       "Olá, João!", _title);
@@ -502,11 +539,9 @@ namespace GemeoDigital
                           "Perto: " + boot.NearestPoiText, _centerSmall);
                 y += 24f * s;
             }
-            if (boot.StreetViewCarNearby || boot.SchoolBusNearby)
+            if (boot.SchoolBusNearby)
             {
-                string alert = boot.StreetViewCarNearby
-                    ? "O carro 360° está por perto!"
-                    : "O ônibus escolar está por perto!";
+                string alert = "O ônibus escolar está por perto!";
                 GUI.Label(new Rect(content.x, y, content.width, 24f * s),
                           alert, _center);
                 y += 24f * s;
@@ -519,10 +554,10 @@ namespace GemeoDigital
                                "Rádio", "Cidades", "Ajustes" };
             Color[] colors =
             {
-                new Color(0.20f, 0.65f, 0.35f), new Color(0.25f, 0.30f, 0.38f),
-                new Color(0.15f, 0.60f, 0.85f), new Color(0.95f, 0.60f, 0.15f),
-                new Color(0.80f, 0.25f, 0.45f), new Color(0.45f, 0.35f, 0.80f),
-                new Color(0.45f, 0.50f, 0.55f),
+                new Color(0.16f, 0.72f, 0.42f), new Color(0.16f, 0.22f, 0.28f),
+                new Color(0.10f, 0.55f, 0.72f), new Color(1.00f, 0.62f, 0.15f),
+                new Color(0.85f, 0.30f, 0.42f), new Color(0.42f, 0.38f, 0.78f),
+                new Color(0.30f, 0.38f, 0.40f),
             };
             int cols = 3;
             float cellW = content.width / cols;
@@ -536,7 +571,7 @@ namespace GemeoDigital
                 var rect = new Rect(cx, cy, iconSize, iconSize);
                 Color old = GUI.backgroundColor;
                 GUI.backgroundColor = colors[i];
-                bool clicked = GUI.Button(rect, "", _button);
+                bool clicked = GUI.Button(rect, "", _iconStyle);
                 GUI.backgroundColor = old;
                 DrawAppIcon(apps[i], rect, s);
                 if (apps[i] == App.Messages && UnreadCount > 0)
@@ -544,7 +579,7 @@ namespace GemeoDigital
                     var badge = new Rect(rect.x + rect.width - 16f * s,
                                          rect.y - 6f * s, 26f * s, 26f * s);
                     Color oldColor = GUI.color;
-                    GUI.color = new Color(0.90f, 0.20f, 0.20f);
+                    GUI.color = UiTheme.Danger;
                     GUI.DrawTexture(badge, _texCircle);
                     GUI.color = oldColor;
                     GUI.Label(badge, UnreadCount.ToString(), _statusCenter);
@@ -634,7 +669,7 @@ namespace GemeoDigital
                                90f * s, 24f * s), "200 m", _small);
 
             float y = mapRect.y + mapRect.height + 8f * s;
-            string info = boot.CurrentCityName + " — ruas reais do OpenStreetMap";
+            string info = boot.LocationTitle + " — ruas reais do OpenStreetMap";
             if (!string.IsNullOrEmpty(boot.NearestPoiText))
                 info += "\nPerto: " + boot.NearestPoiText;
             GUI.Label(new Rect(body.x, y, body.width, 52f * s), info, _centerSmall);
@@ -660,8 +695,14 @@ namespace GemeoDigital
         private void EnsureMapTexture(Bootstrap boot)
         {
             if (boot.Player == null) return;
-            Vector3 playerPos = boot.Player.transform.position;
-            float heading = boot.Player.transform.eulerAngles.y;
+            Vector3 playerPos = boot.FocusPosition;
+            float heading = DriveSystem.IsDriving
+                ? DriveSystem.BusForward.y >= -1f
+                    ? Mathf.Atan2(DriveSystem.BusForward.x,
+                                  DriveSystem.BusForward.z) *
+                      Mathf.Rad2Deg
+                    : 0f
+                : boot.Player.transform.eulerAngles.y;
             float headingDiff = Mathf.Abs(heading - _mapHeading);
             if (headingDiff > 180f) headingDiff = 360f - headingDiff;
             // Redesenha só quando anda/vira/cidade muda (barato no
@@ -777,7 +818,7 @@ namespace GemeoDigital
         {
             float previewH = Mathf.Min(body.width * 0.62f, body.height - 170f * s);
             var preview = new Rect(body.x, body.y, body.width, previewH);
-            GUI.DrawTexture(preview, _texDark);
+            UiTheme.DrawPanel(preview);
             if (_photoTex != null)
                 GUI.DrawTexture(new Rect(preview.x + 6f * s, preview.y + 6f * s,
                                          preview.width - 12f * s,
@@ -797,10 +838,42 @@ namespace GemeoDigital
                     GUI.DrawTexture(new Rect(x2, y2, thick, corner), _texWhite);
                 }
 
+            // Conjunto de câmeras traseiras do aparelho (desenho do
+            // módulo no canto do visor): 3 lentes + flash, marca VALE.
+            var module = new Rect(preview.x + preview.width - 86f * s,
+                                  preview.y + 12f * s, 72f * s, 96f * s);
+            UiTheme.DrawPanel(module);
+            foreach (var lens in new[]
+                     {
+                         new Vector2(18f, 16f), new Vector2(18f, 52f),
+                         new Vector2(50f, 34f)
+                     })
+            {
+                GUI.DrawTexture(new Rect(module.x + (lens.x - 13f) * s,
+                                         module.y + (lens.y - 13f) * s,
+                                         26f * s, 26f * s),
+                                _texCircle, ScaleMode.StretchToFill, true,
+                                0f, Color.black, Vector4.zero, Vector4.zero);
+                GUI.DrawTexture(new Rect(module.x + (lens.x - 6f) * s,
+                                         module.y + (lens.y - 6f) * s,
+                                         12f * s, 12f * s),
+                                _texCircle, ScaleMode.StretchToFill, true,
+                                0f, new Color(0.25f, 0.45f, 0.70f),
+                                Vector4.zero, Vector4.zero);
+            }
+            GUI.DrawTexture(new Rect(module.x + 52f * s, module.y + 70f * s,
+                                     12f * s, 12f * s),
+                            _texCircle, ScaleMode.StretchToFill, true, 0f,
+                            new Color(1f, 0.92f, 0.70f),
+                            Vector4.zero, Vector4.zero);
+            GUI.Label(new Rect(module.x, module.y + module.height - 20f * s,
+                               module.width, 18f * s),
+                      "VALE", _centerSmall);
+
             float y = preview.y + preview.height + 14f * s;
             if (GUI.Button(new Rect(body.x + body.width * 0.18f, y,
                                     body.width * 0.64f, 58f * s),
-                           "Tirar foto", _button))
+                           "Tirar foto", _buttonAccent))
                 TakePhoto(boot);
             y += 68f * s;
             GUI.Label(new Rect(body.x, y, body.width, 66f * s),
@@ -887,7 +960,7 @@ namespace GemeoDigital
                 float bubbleH = 74f * s;
                 if (y + bubbleH > body.y + body.height) break;
                 var bubble = new Rect(body.x, y, body.width, bubbleH - 8f * s);
-                GUI.DrawTexture(bubble, _texLight);
+                UiTheme.DrawCard(bubble);
                 GUI.Label(new Rect(bubble.x + 12f * s, bubble.y + 5f * s,
                                    bubble.width - 90f * s, 22f * s),
                           msg.Sender, _msgSender);
@@ -963,9 +1036,9 @@ namespace GemeoDigital
             float btnW = (body.width - 24f * s) / 3f;
             if (GUI.Button(new Rect(body.x, y, btnW, 56f * s), "< Ant.", _button))
                 ChangeStation(-1);
-            bool playing = _radioSource != null && _radioSource.isPlaying;
+            bool playing = _radioOn;
             if (GUI.Button(new Rect(body.x + btnW + 12f * s, y, btnW, 56f * s),
-                           playing ? "Pausar" : "Ouvir", _button))
+                           playing ? "Pausar" : "Ouvir", _buttonAccent))
                 ToggleRadio();
             if (GUI.Button(new Rect(body.x + (btnW + 12f * s) * 2f, y, btnW, 56f * s),
                            "Próx. >", _button))
@@ -984,10 +1057,16 @@ namespace GemeoDigital
                     _radioSource.volume = _radioVolume * 0.6f;
             }
             y += 52f * s;
+            string radioInfo = "Emissora própria do jogo no dial " +
+                "96,5 (F9 liga/desliga). Nenhuma rádio de verdade " +
+                "é reproduzida.";
+            if (_stationIndex == 0 && PacotesCidade.RadioCount > 0)
+                radioInfo = "Grade da cidade: " +
+                    PacotesCidade.RadioCount + " programas longos " +
+                    "da emissora própria 96,5, pelo horário da " +
+                    "Bahia (F9 liga/desliga).";
             GUI.Label(new Rect(body.x + 10f * s, y, body.width - 20f * s, 52f * s),
-                      "Estações fictícias do jogo, com música gerada em " +
-                      "código. Nenhuma rádio de verdade é reproduzida.",
-                      _centerSmall);
+                      radioInfo, _centerSmall);
         }
 
         private void ChangeStation(int delta)
@@ -1001,12 +1080,58 @@ namespace GemeoDigital
         private void ToggleRadio()
         {
             if (_radioSource == null) return;
-            if (_radioSource.isPlaying) _radioSource.Stop();
+            if (_radioOn)
+            {
+                _radioOn = false;
+                _radioSource.Stop();
+            }
             else PlayStation();
         }
 
         private void PlayStation()
         {
+            _radioOn = true;
+            _radioPackMode = false;
+            if (_stationIndex == 0)
+            {
+                // Emissora própria do dial 96,5: grade longa do
+                // pacote da cidade (23 programas de 600 s, distintos
+                // por cidade), começando pelo período da hora real
+                // da Bahia e avançando programa a programa em
+                // streaming. Sem pacote, programa por horário da
+                // base, em loop.
+                if (PacotesCidade.RadioCount > 0)
+                {
+                    Bootstrap boot = Bootstrap.Instance;
+                    float hour = boot != null
+                        ? boot.BahiaHourValue : 12f;
+                    _radioPackMode = true;
+                    _radioPackIndex =
+                        PacotesCidade.RadioStartIndex(hour);
+                    StartCoroutine(PlayPackRadio(_radioPackIndex));
+                    return;
+                }
+                AudioClip clip = Resources.Load<AudioClip>(
+                    "AudioVale/" + Radio965ClipName());
+                if (clip != null)
+                {
+                    _radioSource.clip = clip;
+                    _radioSource.volume = _radioVolume * 0.6f;
+                    _radioSource.loop = true;
+                    _radioSource.Play();
+                    return;
+                }
+                // Rota base + pacotes: o programa da base mora em
+                // BaseDetalhe/AudioVale depois da instalacao.
+                string caminhoBase =
+                    InstaladorPacotes.CaminhoBaseDetalhe(
+                        "AudioVale/" + Radio965ClipName() + ".ogg");
+                if (caminhoBase != null)
+                {
+                    StartCoroutine(PlayBaseRadio(caminhoBase));
+                    return;
+                }
+            }
             if (_radioClip == null || _radioClipStation != _stationIndex)
             {
                 if (_radioClip != null) Destroy(_radioClip);
@@ -1017,6 +1142,73 @@ namespace GemeoDigital
             _radioSource.volume = _radioVolume * 0.6f;
             _radioSource.loop = true;
             _radioSource.Play();
+        }
+
+        private System.Collections.IEnumerator PlayPackRadio(
+            int index)
+        {
+            _radioLoading = true;
+            AudioClip clip = null;
+            yield return PacotesCidade.LoadRadioClip(
+                index, delegate (AudioClip c) { clip = c; });
+            _radioLoading = false;
+            if (!_radioOn || !_radioPackMode || _stationIndex != 0)
+                yield break;
+            if (clip == null)
+            {
+                // Arquivo faltando: pula para o próximo programa.
+                _radioPackIndex = (index + 1) %
+                                  PacotesCidade.RadioCount;
+                StartCoroutine(PlayPackRadio(_radioPackIndex));
+                yield break;
+            }
+            _radioSource.clip = clip;
+            _radioSource.volume = _radioVolume * 0.6f;
+            _radioSource.loop = false; // grade avança ao terminar
+            _radioSource.Play();
+        }
+
+        private System.Collections.IEnumerator PlayBaseRadio(
+            string caminho)
+        {
+            _radioLoading = true;
+            AudioClip clip = null;
+            using (UnityEngine.Networking.UnityWebRequest req =
+                   UnityEngine.Networking.UnityWebRequestMultimedia
+                       .GetAudioClip(
+                           InstaladorPacotes.UrlArquivoLocal(caminho),
+                           AudioType.OGGVORBIS))
+            {
+                var handler = req.downloadHandler as
+                    UnityEngine.Networking.DownloadHandlerAudioClip;
+                if (handler != null) handler.streamAudio = true;
+                yield return req.SendWebRequest();
+                if (req.result ==
+                        UnityEngine.Networking.UnityWebRequest
+                            .Result.Success)
+                    clip = UnityEngine.Networking
+                        .DownloadHandlerAudioClip.GetContent(req);
+            }
+            _radioLoading = false;
+            if (!_radioOn || _radioPackMode || _stationIndex != 0 ||
+                clip == null || _radioSource == null)
+                yield break;
+            _radioSource.clip = clip;
+            _radioSource.volume = _radioVolume * 0.6f;
+            _radioSource.loop = true;
+            _radioSource.Play();
+        }
+
+        private static string Radio965ClipName()
+        {
+            Bootstrap boot = Bootstrap.Instance;
+            float hour = boot != null ? boot.BahiaHourValue : 12f;
+            bool driving = DriveSystem.IsDriving;
+            if (driving && hour >= 6f && hour < 19f)
+                return "radio965_estrada";
+            if (hour >= 5f && hour < 12f) return "radio965_manha";
+            if (hour >= 12f && hour < 19f) return "radio965_tarde";
+            return "radio965_noite";
         }
 
         /// <summary>Melodia instrumental gerada em código (osciladores):
@@ -1082,44 +1274,45 @@ namespace GemeoDigital
 
         private void DrawCities(Bootstrap boot, Rect body, float s)
         {
+            // Agenda das cinco cidades com a distância de estrada
+            // auditada: para chegar, viaja-se pelas rodovias do
+            // Vale, como na vida real. Nenhum atalho de viagem.
             float y = body.y;
-            Vector3 playerPos = boot.Player != null
-                ? boot.Player.transform.position : Vector3.zero;
+            GUI.Label(new Rect(body.x + 4f * s, y, body.width - 8f * s,
+                               30f * s),
+                      "Distâncias pela estrada, da cidade mais perto:",
+                      _small);
+            y += 34f * s;
             for (int i = 0; i < CityCatalog.Cities.Length; i++)
             {
                 CityInfo city = CityCatalog.Cities[i];
-                float rowH = 84f * s;
+                float rowH = 76f * s;
                 var row = new Rect(body.x, y, body.width, rowH - 8f * s);
-                GUI.DrawTexture(row, i == boot.CurrentCityIndex
-                                     ? _texLight : _texWhite);
+                bool here = i == boot.CurrentCityIndex && boot.InCityArea;
+                UiTheme.DrawCard(row, here);
                 GUI.Label(new Rect(row.x + 12f * s, row.y + 6f * s,
-                                   row.width - 118f * s, 28f * s),
+                                   row.width - 24f * s, 28f * s),
                           city.Name, _msgSender);
-                Vector3 center = GeoMath.ToLocal(city.Lat, city.Lon, 0f);
-                float distKm = Vector3.Distance(playerPos, center) / 1000f;
-                string detail = i == boot.CurrentCityIndex
-                    ? "Você está aqui"
-                    : string.Format("{0:0.0} km daqui", distKm);
+                string detail;
+                if (here)
+                    detail = "Você está aqui";
+                else if (i == boot.CurrentCityIndex)
+                    detail = "Cidade mais perto daqui";
+                else
+                    detail = string.Format(
+                        "{0:0.0} km de estrada de {1}",
+                        ValeWorld.DistKm[boot.CurrentCityIndex, i],
+                        CityCatalog.Cities[boot.CurrentCityIndex].Name);
                 GUI.Label(new Rect(row.x + 12f * s, row.y + 34f * s,
-                                   row.width - 118f * s, 36f * s),
+                                   row.width - 24f * s, 32f * s),
                           detail + " — " + city.Description, _small);
-                Color old = GUI.backgroundColor;
-                if (i == boot.CurrentCityIndex)
-                    GUI.backgroundColor = new Color(0.45f, 0.75f, 0.50f);
-                bool go = GUI.Button(new Rect(row.x + row.width - 96f * s,
-                                              row.y + 14f * s, 84f * s, 48f * s),
-                                     i == boot.CurrentCityIndex ? "Aqui" : "Ir >",
-                                     _button);
-                GUI.backgroundColor = old;
-                if (go && i != boot.CurrentCityIndex)
-                {
-                    boot.GoToCity(i);
-                    AddMessage("Vale Simulador",
-                        "Viajando para " + city.Name + "...", false);
-                    _app = App.Home;
-                }
                 y += rowH;
             }
+            GUI.Label(new Rect(body.x + 4f * s, y, body.width - 8f * s,
+                               44f * s),
+                      "Pegue a BR-420 ou a BA-026 e viaje de verdade: " +
+                      "as placas de destino mostram o caminho.",
+                      _small);
         }
 
         // ---------------- Ajustes ----------------
@@ -1134,13 +1327,10 @@ namespace GemeoDigital
             float btnW = (body.width - 24f * s) / 3f;
             for (int i = 0; i < 3; i++)
             {
-                Color old = GUI.backgroundColor;
-                if ((int)boot.Quality == i)
-                    GUI.backgroundColor = new Color(0.40f, 0.75f, 0.50f);
                 bool clicked = GUI.Button(
                     new Rect(body.x + i * (btnW + 12f * s), y, btnW, 52f * s),
-                    names[i], _button);
-                GUI.backgroundColor = old;
+                    names[i], (int)boot.Quality == i
+                        ? _buttonAccent : _buttonGhost);
                 if (clicked && (int)boot.Quality != i)
                     boot.SetQuality((QualityLevel)i);
             }
@@ -1151,14 +1341,6 @@ namespace GemeoDigital
                       "recarrega a cidade.", _centerSmall);
             y += 56f * s;
 
-            PlayerController player = boot.Player;
-            if (player != null &&
-                GUI.Button(new Rect(body.x + body.width * 0.18f, y,
-                                    body.width * 0.64f, 54f * s),
-                           player.Flying ? "Voltar a andar" : "Voar pela cidade",
-                           _button))
-                player.ToggleFly();
-            y += 70f * s;
 
             GUI.Label(new Rect(body.x, y, body.width, 26f * s),
                       "Volume do rádio", _centerSmall);
@@ -1174,7 +1356,7 @@ namespace GemeoDigital
             }
             y += 54f * s;
             GUI.Label(new Rect(body.x + 8f * s, y, body.width - 16f * s, 88f * s),
-                      "Vale Simulador: O Centenário Mutuipense V1.0.1\n" +
+                      "Vale Simulador: Os Caminhos até o Vale V1.0.1\n" +
                       "Mapa © OpenStreetMap (ODbL) • relevo SRTM\n" +
                       "Apps próprios do jogo, sem marcas reais.",
                       _centerSmall);

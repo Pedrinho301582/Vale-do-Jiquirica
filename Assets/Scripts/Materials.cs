@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace GemeoDigital
@@ -20,14 +21,129 @@ namespace GemeoDigital
     ///   dirt     = Ground106       bark     = Bark001
     ///   cobble   = PavingStones070 (paralelepípedo)
     /// Sufixo N = normal map (OpenGL), R = roughness.
-    /// Nenhuma imagem do Google Street View é usada (os termos do
-    /// Google proíbem derivar obra das imagens) — só estilo genérico
+    /// 25/12/2026 (viagem entre cidades): subconjunto leve da
+    /// biblioteca de assets, texturas CC0 do Poly Haven otimizadas
+    /// para o celular (diffuse 1024, normal/roughness 512):
+    ///   rodovia_asfalto = asphalt_07 (pista das rodovias)
+    ///   acostamento     = gravel_road (acostamento/vicinal)
+    ///   mato_regional   = sparse_grass (terreno entre cidades)
+    /// Nenhuma imagem de rua de terceiros é usada — só estilo genérico
     /// do interior baiano com textura livre.
     /// </summary>
     public static class MaterialFactory
     {
         private static readonly Dictionary<string, Material> Cache =
             new Dictionary<string, Material>();
+        // Pacote de detalhe da cidade (PacotesCidade): textura do
+        // pacote substitui o slot da base e atualiza os materiais
+        // ja criados; ao descarregar, volta a textura da base.
+        private static readonly Dictionary<string, Texture2D>
+            PackTextures = new Dictionary<string, Texture2D>();
+        private static readonly Dictionary<string,
+            List<KeyValuePair<Material, string>>> SlotUsers =
+            new Dictionary<string,
+                List<KeyValuePair<Material, string>>>();
+
+        public static void ApplyPackTexture(string slot, Texture2D tex)
+        {
+            if (string.IsNullOrEmpty(slot) || tex == null) return;
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.anisoLevel = 16;
+            tex.mipMapBias = -0.30f;
+            PackTextures[slot] = tex;
+            List<KeyValuePair<Material, string>> users;
+            if (SlotUsers.TryGetValue(slot, out users))
+                foreach (KeyValuePair<Material, string> u in users)
+                    if (u.Key != null && u.Key.HasProperty(u.Value))
+                        u.Key.SetTexture(u.Value, tex);
+        }
+
+        public static void ClearPackTextures()
+        {
+            // Limpa o registro ANTES de buscar a textura da base,
+            // senao Tex() devolvia a propria textura do pacote que
+            // esta sendo descarregada.
+            List<string> slots = new List<string>(PackTextures.Keys);
+            PackTextures.Clear();
+            foreach (string slot in slots)
+            {
+                List<KeyValuePair<Material, string>> users;
+                if (!SlotUsers.TryGetValue(slot, out users))
+                    continue;
+                Texture2D baseTex = Tex(slot);
+                foreach (KeyValuePair<Material, string> u in users)
+                    if (u.Key != null && u.Key.HasProperty(u.Value))
+                        u.Key.SetTexture(u.Value, baseTex);
+            }
+        }
+
+        // Texturas compartilhadas da base: na rota base + pacotes
+        // elas nao moram mais em Resources (a base precisa caber no
+        // upload do GitHub); chegam distribuidas nos pacotes das
+        // cidades e o instalador as guarda em BaseDetalhe/Textures.
+        private static readonly Dictionary<string, Texture2D>
+            BaseTextures = new Dictionary<string, Texture2D>();
+
+        private static Texture2D BaseTexture(string name)
+        {
+            Texture2D cached;
+            if (BaseTextures.TryGetValue(name, out cached))
+                return cached;
+            string caminho = InstaladorPacotes.CaminhoBaseDetalhe(
+                "Textures/" + name + ".jpg");
+            if (caminho == null) return null;
+            try
+            {
+                bool linear = name.EndsWith("N") ||
+                              name.EndsWith("R");
+                Texture2D tex = new Texture2D(2, 2,
+                    TextureFormat.RGBA32, true, linear);
+                if (!tex.LoadImage(File.ReadAllBytes(caminho), true))
+                {
+                    Object.Destroy(tex);
+                    return null;
+                }
+                tex.name = "Base_" + name;
+                BaseTextures[name] = tex;
+                return tex;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Depois que o instalador termina, reaplica a
+        /// textura da base nos materiais criados antes da
+        /// instalacao (slots sem textura do pacote da cidade).</summary>
+        public static void RefreshBaseTextures()
+        {
+            foreach (KeyValuePair<string,
+                         List<KeyValuePair<Material, string>>> pair
+                     in SlotUsers)
+            {
+                if (PackTextures.ContainsKey(pair.Key)) continue;
+                Texture2D tex = Tex(pair.Key);
+                if (tex == null) continue;
+                foreach (KeyValuePair<Material, string> u in
+                         pair.Value)
+                    if (u.Key != null && u.Key.HasProperty(u.Value))
+                        u.Key.SetTexture(u.Value, tex);
+            }
+        }
+
+        private static void RegisterSlot(string slot, Material mat,
+                                         string prop)
+        {
+            if (string.IsNullOrEmpty(slot)) return;
+            List<KeyValuePair<Material, string>> users;
+            if (!SlotUsers.TryGetValue(slot, out users))
+            {
+                users = new List<KeyValuePair<Material, string>>();
+                SlotUsers[slot] = users;
+            }
+            users.Add(new KeyValuePair<Material, string>(mat, prop));
+        }
         private static Shader _pbrShader;
         private static bool _shaderSearched;
 
@@ -57,7 +173,31 @@ namespace GemeoDigital
         private static Texture2D Tex(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            Texture2D tex = Resources.Load<Texture2D>("Textures/" + name);
+            Texture2D packTex;
+            if (PackTextures.TryGetValue(name, out packTex) &&
+                packTex != null)
+                return packTex;
+            Texture2D tex = BaseTexture(name);
+            if (tex == null)
+                tex = Resources.Load<Texture2D>("Textures/" + name);
+            if (tex == null && name.Length > 2)
+            {
+                // Variante do pacote (plaster2/tiles2N/...): sem
+                // pacote, cai para a textura da base do slot.
+                string baseName = null;
+                if (char.IsDigit(name[name.Length - 1]))
+                    baseName = name.Substring(0, name.Length - 1);
+                else if (char.IsDigit(name[name.Length - 2]))
+                    baseName = name.Substring(0, name.Length - 2) +
+                               name.Substring(name.Length - 1);
+                if (baseName != null)
+                {
+                    tex = BaseTexture(baseName);
+                    if (tex == null)
+                        tex = Resources.Load<Texture2D>(
+                            "Textures/" + baseName);
+                }
+            }
             if (tex != null)
             {
                 tex.wrapMode = TextureWrapMode.Repeat;
@@ -84,18 +224,21 @@ namespace GemeoDigital
             Texture2D alb = Tex(albedo);
             if (alb != null && mat.HasProperty("_MainTex"))
                 mat.SetTexture("_MainTex", alb);
+            RegisterSlot(albedo, mat, "_MainTex");
             Texture2D nrm = Tex(normal);
             if (nrm != null && mat.HasProperty("_BumpMap"))
             {
                 mat.SetTexture("_BumpMap", nrm);
                 mat.SetFloat("_BumpScale", bump);
             }
+            RegisterSlot(normal, mat, "_BumpMap");
             Texture2D rgh = Tex(rough);
             if (rgh != null && mat.HasProperty("_RoughMap"))
             {
                 mat.SetTexture("_RoughMap", rgh);
                 mat.SetFloat("_RoughOn", 1f);
             }
+            RegisterSlot(rough, mat, "_RoughMap");
             if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", gloss);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             if (mat.HasProperty("_EmissionStrength"))
@@ -141,6 +284,31 @@ namespace GemeoDigital
                              0.50f, 0f, new Color(0.98f, 1.0f, 0.95f),
                              0f, true, 0.55f); }
         }
+        /// <summary>Pista das rodovias de ligação (asfalto de estrada,
+        /// diferente do asfalto urbano).</summary>
+        public static Material HighwayAsphalt
+        {
+            get { return Get("HighwayAsphalt", "rodovia_asfalto",
+                             "rodovia_asfaltoN", null,
+                             1.35f, 0f, new Color(0.98f, 0.98f, 1.0f),
+                             0f, true, 0.8f); }
+        }
+        /// <summary>Acostamento de cascalho e pista de vicinal.</summary>
+        public static Material GravelShoulder
+        {
+            get { return Get("GravelShoulder", "acostamento",
+                             "acostamentoN", "acostamentoR",
+                             0.55f, 0f, new Color(1.0f, 0.98f, 0.94f),
+                             0f, true, 0.9f); }
+        }
+        /// <summary>Terra/mato do terreno regional entre as cidades.</summary>
+        public static Material RegionalGrass
+        {
+            get { return Get("RegionalGrass", "mato_regional",
+                             "mato_regionalN", "mato_regionalR",
+                             0.50f, 0f, new Color(0.98f, 1.0f, 0.95f),
+                             0f, true, 0.55f); }
+        }
         public static Material Water
         {
             // Água: dielétrica, smoothness altíssima (espelho do
@@ -166,6 +334,32 @@ namespace GemeoDigital
         {
             get { return Get("Bark", "bark", "barkN", null,
                              0.12f, 0f, White); }
+        }
+
+        // Variantes do pacote da cidade (25/12/2026, leva 2 GB):
+        // segundo conjunto CC0 por cidade p/ telhado, parede,
+        // calcada e paralelepipedo nao repetirem a cidade inteira.
+        // Sem pacote, Tex() cai para a textura da base.
+        public static Material Plaster2
+        {
+            get { return Get("Plaster2", "plaster2", "plaster2N", null,
+                             0.20f, 0f, White, 0f, true, 0.65f); }
+        }
+        public static Material RoofTiles2
+        {
+            get { return Get("RoofTiles2", "tiles2", "tiles2N", "tiles2R",
+                             1.15f, 0f, new Color(1.05f, 0.97f, 0.92f)); }
+        }
+        public static Material Concrete2
+        {
+            get { return Get("Concrete2", "concrete2", "concrete2N", null,
+                             0.24f, 0f, new Color(1.0f, 0.99f, 0.96f)); }
+        }
+        public static Material Cobble2
+        {
+            get { return Get("Cobble2", "cobble2", "cobble2N", null,
+                             0.34f, 0f, new Color(1.03f, 0.99f, 0.92f),
+                             0f, true, 1.1f); }
         }
 
         // Genéricos / carros
