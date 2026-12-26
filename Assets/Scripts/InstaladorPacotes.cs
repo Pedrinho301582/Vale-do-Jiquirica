@@ -445,10 +445,9 @@ namespace GemeoDigital
                 }
             }
 
-            protected override void Dispose(bool disposing)
+            protected override void CompleteContent()
             {
                 Fechar();
-                base.Dispose(disposing);
             }
         }
 
