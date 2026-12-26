@@ -10,12 +10,12 @@ namespace GemeoDigital
     /// menos em velocidade, balanço de carroceria nas curvas e nas
     /// freadas, rodas girando/esterçando, luz de freio e setas.
     ///
-    /// Controles (SEM botões na tela; teclas F1-F9 do João):
-    /// W/S ou setas aceleram/freiam, A/D esterçam, arrastar o
-    /// mouse olha ao redor da cabine, F3 entra/sai do ônibus,
-    /// F5 porta, F6 buzina, F7 farol, F8 limpador. Sem
-    /// volante/pedais de toque: no Android é preciso
-    /// teclado/controle externo.
+    /// Controles: W/S ou setas aceleram/freiam, A/D esterçam,
+    /// arrastar o mouse olha ao redor da cabine, F3 entra/sai do
+    /// ônibus, F5 porta, F6 buzina, F7 farol, F8 limpador.
+    /// No celular (26/12/2026): gestos p/ as ações e, dirigindo,
+    /// os ÚNICOS controles visíveis são volante e pedais
+    /// (GestosToque) — somem ao sair do ônibus.
     /// Câmera somente em primeira pessoa (ordem do João em
     /// 24/12/2026): olhos do motorista no banco, com painel,
     /// volante e rua pelo para-brisa grande. Não existe vista
@@ -195,13 +195,18 @@ namespace GemeoDigital
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.F3)) ToggleDrive();
+            if (Input.GetKeyDown(KeyCode.F3) || GestosToque.Onibus)
+                ToggleDrive();
             if (_bus == null) return;
             HandleCabLook();
-            if (Input.GetKeyDown(KeyCode.F5)) ToggleDoor();
-            if (Input.GetKeyDown(KeyCode.F6)) Honk();
-            if (Input.GetKeyDown(KeyCode.F7)) ToggleHeadlights();
-            if (Input.GetKeyDown(KeyCode.F8) && _visual != null)
+            if (Input.GetKeyDown(KeyCode.F5) || GestosToque.Porta)
+                ToggleDoor();
+            if (Input.GetKeyDown(KeyCode.F6) || GestosToque.Buzina)
+                Honk();
+            if (Input.GetKeyDown(KeyCode.F7) || GestosToque.Farol)
+                ToggleHeadlights();
+            if ((Input.GetKeyDown(KeyCode.F8) || GestosToque.Limpador) &&
+                _visual != null)
                 _visual.WipersManualOn = !_visual.WipersManualOn;
 
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
@@ -210,6 +215,8 @@ namespace GemeoDigital
                 throttle += 1f;
             if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow))
                 throttle -= 1f;
+            // Pedais visíveis do celular (segurar p/ acelerar/frear).
+            throttle += GestosToque.Acelerador;
             throttle = Mathf.Clamp(throttle, -1f, 1f);
 
             float keySteer = 0f;
@@ -217,7 +224,9 @@ namespace GemeoDigital
                 keySteer -= 1f;
             if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow))
                 keySteer += 1f;
-            if (keySteer != 0f) _steerTarget = keySteer;
+            if (GestosToque.VolanteAtivo)
+                _steerTarget = GestosToque.Volante;
+            else if (keySteer != 0f) _steerTarget = keySteer;
             else
                 _steerTarget = Mathf.MoveTowards(_steerTarget, 0f, dt * 2.2f);
             _steer = Mathf.MoveTowards(_steer, _steerTarget, dt * 3.2f);
@@ -407,6 +416,9 @@ namespace GemeoDigital
                 ApplyCabLook(delta, 0.22f);
             }
             if (!Input.GetMouseButton(0)) _lookDragging = false;
+            // Celular: arrastar na parte de cima olha a cabine.
+            if (GestosToque.OlharCabineDelta.sqrMagnitude > 0f)
+                ApplyCabLook(GestosToque.OlharCabineDelta, 0.22f);
         }
 
         private void ApplyCabLook(Vector2 delta, float sensitivity)

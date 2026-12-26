@@ -263,6 +263,7 @@ namespace GemeoDigital
             trafficGo.transform.SetParent(transform, false);
             _traffic = trafficGo.AddComponent<TrafficSystem>();
 
+            gameObject.AddComponent<GestosToque>(); // gestos no celular, sem botões (26/12/2026)
             gameObject.AddComponent<Hud>();
             gameObject.AddComponent<PhoneHud>(); // celular dentro do jogo
             gameObject.AddComponent<DriveSystem>(); // dirigir o ônibus (v0.6)

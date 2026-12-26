@@ -126,6 +126,14 @@ namespace GemeoDigital
             if (Instance != null) Instance.SetOpen(!IsOpen);
         }
 
+        /// <summary>Gesto de cima p/ baixo: abre já no Mapa.</summary>
+        public static void OpenMap()
+        {
+            if (Instance == null) return;
+            Instance._app = App.Map;
+            Instance.SetOpen(true);
+        }
+
         private void SetOpen(bool open)
         {
             IsOpen = open;
@@ -164,13 +172,15 @@ namespace GemeoDigital
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.F9))
+            if (Input.GetKeyDown(KeyCode.F9) || GestosToque.Radio)
             {
                 // F9: rádio do Vale no dial 96,5, de qualquer lugar
                 _stationIndex = 0;
                 ToggleRadio();
             }
-            if (Input.GetKeyDown(KeyCode.F2))
+            if (GestosToque.Mapa)
+                OpenMap();
+            else if (Input.GetKeyDown(KeyCode.F2) || GestosToque.Celular)
                 SetOpen(!IsOpen);
             else if (IsOpen && Input.GetKeyDown(KeyCode.Escape))
                 SetOpen(false);

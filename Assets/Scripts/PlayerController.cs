@@ -8,9 +8,9 @@ namespace GemeoDigital
     /// - Teclado/mouse: WASD/setas + mouse (clique para capturar),
     ///   Shift corre. Para outra cidade, viaja-se pela estrada
     ///   (a pé ou dirigindo o ônibus) — nenhum atalho de viagem.
-    /// - SEM botões na tela e sem joystick de toque (ordem do João
-    ///   em 24/12/2026): no Android, sem teclado/controle externo,
-    ///   não há como andar — limitação assumida, sem botão escondido.
+    /// - SEM botões na tela (ordem do João): no celular, gestos
+    ///   invisíveis (GestosToque, 26/12/2026) — arrastar olha,
+    ///   segurar metade esquerda anda, 2 dedos corre.
     /// Andar mantém os olhos a ~1,7 m do chão seguindo o relevo
     /// real: sobe e desce as ladeiras junto com as ruas.
     /// Colisão com casas/prédios (CollisionWorld): desliza ao
@@ -65,8 +65,20 @@ namespace GemeoDigital
                 return;
             }
             Vector2 move = ReadKeyboardMove();
+            // Gestos no celular (sem botões): segurar esquerda anda,
+            // 2 dedos corre, arrastar olha.
+            if (GestosToque.Andar) move.y += 1f;
             bool fast = Input.GetKey(KeyCode.LeftShift) ||
-                        Input.GetKey(KeyCode.RightShift);
+                        Input.GetKey(KeyCode.RightShift) ||
+                        GestosToque.Correr;
+            if (GestosToque.OlharDelta.sqrMagnitude > 0f &&
+                !PhoneHud.IsOpen && !Hud.HelpOpen)
+            {
+                _yaw += GestosToque.OlharDelta.x;
+                _pitch = Mathf.Clamp(
+                    _pitch + GestosToque.OlharDelta.y, -85f, 85f);
+                ApplyRotation();
+            }
             HandleMouseLook();
 
             Move(move, fast);

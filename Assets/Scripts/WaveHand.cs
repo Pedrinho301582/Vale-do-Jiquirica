@@ -49,7 +49,8 @@ namespace GemeoDigital
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.F4) && !DriveSystem.IsDriving)
+            if ((Input.GetKeyDown(KeyCode.F4) || GestosToque.Acenar) &&
+                !DriveSystem.IsDriving)
                 StartWave();
             if (_armRoot == null) return;
 

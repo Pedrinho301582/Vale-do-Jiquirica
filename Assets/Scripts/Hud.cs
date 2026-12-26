@@ -61,17 +61,20 @@ namespace GemeoDigital
                 TextAnchor.MiddleCenter);
             _timeStyle = UiTheme.Label(s, 15, UiTheme.Amber, true,
                                        TextAnchor.UpperLeft);
-            _helpStyle = UiTheme.Label(s, 17, UiTheme.TextMain);
+            _helpStyle = UiTheme.Label(s, 15, UiTheme.TextMain);
         }
 
         private bool _helpOpen;
+        /// <summary>Ajuda aberta (gestos do mundo pausam).</summary>
+        public static bool HelpOpen { get; private set; }
         private GUIStyle _helpStyle;
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.F1))
+            if (Input.GetKeyDown(KeyCode.F1) || GestosToque.Ajuda)
             {
                 _helpOpen = !_helpOpen;
+                HelpOpen = _helpOpen;
                 _wakeUntil = Time.time + 6f;
             }
             Bootstrap boot = Bootstrap.Instance;
@@ -109,23 +112,35 @@ namespace GemeoDigital
         {
             Rect safe = SafeRect();
             float w = Mathf.Min(560f * s, safe.width * 0.94f);
-            float h = Mathf.Min(430f * s, safe.height * 0.94f);
+            float h = Mathf.Min(660f * s, safe.height * 0.96f);
             var rect = new Rect(safe.x + (safe.width - w) / 2f,
                                 safe.y + (safe.height - h) / 2f, w, h);
             UiTheme.DrawPanel(rect);
             string texto =
                 "CONTROLES — Vale Simulador V1.0.1\n\n" +
-                "WASD / setas — andar e dirigir\n" +
-                "Mouse — olhar (Esc solta)   Shift — correr\n\n" +
-                "F1 — ajuda (abre e fecha)\n" +
-                "F2 — celular do jogo (abre e fecha)\n" +
-                "F3 — entrar/sair do ônibus para dirigir\n" +
-                "F4 — acenar\n" +
-                "F5 — porta do ônibus (dirigindo)\n" +
-                "F6 — buzina\n" +
-                "F7 — farol\n" +
-                "F8 — limpador de para-brisa\n" +
-                "F9 — rádio do Vale (96,5) liga/desliga\n" +
+                "NO CELULAR (gestos, sem botões na tela):\n" +
+                "Arrastar o dedo — olhar ao redor\n" +
+                "Segurar metade esquerda — andar\n" +
+                "Segurar 2 dedos — correr\n" +
+                "Toque duplo à direita — acenar\n" +
+                "Segurar metade direita — entrar no ônibus\n" +
+                "Deslizar de baixo p/ cima — celular do jogo\n" +
+                "Deslizar de cima p/ baixo — mapa\n" +
+                "2 dedos deslizar p/ cima — rádio 96,5\n" +
+                "Toque com 3 dedos — esta ajuda\n\n" +
+                "DIRIGINDO (só volante e pedais na tela):\n" +
+                "Arrastar o volante — virar\n" +
+                "Segurar os pedais — acelerar / frear e ré\n" +
+                "Arrastar em cima — olhar a cabine\n" +
+                "Toque duplo em cima — buzina\n" +
+                "Deslizar p/ direita — porta\n" +
+                "Deslizar p/ esquerda — farol\n" +
+                "Deslizar p/ baixo — limpador\n" +
+                "Segurar em cima — sair do ônibus\n\n" +
+                "NO COMPUTADOR: WASD/setas, mouse, Shift corre,\n" +
+                "F1 ajuda • F2 celular • F3 ônibus • F4 acenar\n" +
+                "F5 porta • F6 buzina • F7 farol • F8 limpador\n" +
+                "F9 rádio 96,5\n" +
                 "Outra cidade: viajando pelas estradas do Vale";
             GUI.Label(new Rect(rect.x + 28f * s, rect.y + 24f * s,
                                w - 56f * s, h - 48f * s),
@@ -211,8 +226,8 @@ namespace GemeoDigital
                 _footerUnread != PhoneHud.UnreadCount)
             {
                 _footerUnread = PhoneHud.UnreadCount;
-                _footerCache = "F1 ajuda • F2 celular • F3 ônibus" +
-                    " • F4 acena • F9 rádio 96,5 • WASD + mouse" +
+                _footerCache = "Gestos no celular • 3 dedos ajuda" +
+                    " • deslizar p/ cima celular • F1-F9 no PC" +
                     (_footerUnread > 0
                         ? " • " + _footerUnread + " msg no celular"
                         : "") +
